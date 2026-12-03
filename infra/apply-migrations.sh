@@ -56,7 +56,8 @@ for file in \
   infra/migrations/024_particoes_oferta_vetor.sql \
   infra/migrations/025_escala_visao_e_eventos.sql \
   infra/migrations/026_viabilidade_funil.sql \
-  infra/migrations/027_tipo_angulo.sql
+  infra/migrations/027_tipo_angulo.sql \
+  infra/migrations/028_ponte_operacional.sql
 do
   versao=$(basename "$file" .sql)
   applied=$(

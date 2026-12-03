@@ -59,7 +59,9 @@ COLUNAS_OFERTA = """
     dados_comerciais_ausentes, cogs_estimado, cogs_moeda, fornecedor_url,
     fornecedor_origem, provas_sociais, venda_brl, cogs_brl,
     paridade_vigencia, paridade_fonte, margem_liquida_brl, preco_bump,
-    tem_order_bump
+    tem_order_bump, lifecycle_status, shopify_product_id, url_canonica_verificada,
+    canonical_supplier_url, fornecedor_score_confianca, score_auditoria_ia,
+    motivo_bloqueio_url
 """
 ROTULOS_OFERTAS = {
     "id": "Identificador",
@@ -88,7 +90,7 @@ OFERTAS_RECENTES_SQL = (
     WHERE status_qualificacao = 'concluido'
     ORDER BY data_ultima_captura DESC, id DESC
     LIMIT %s
-    """
+"""
 )
 
 OFERTAS_RECENTES_CURSOR_SQL = (
@@ -99,7 +101,7 @@ OFERTAS_RECENTES_CURSOR_SQL = (
       AND (data_ultima_captura, id) < (%s, %s)
     ORDER BY data_ultima_captura DESC, id DESC
     LIMIT %s
-    """
+"""
 )
 
 OFERTAS_BUSCA_SQL = (
@@ -112,7 +114,7 @@ OFERTAS_BUSCA_SQL = (
       AND vetor.mes_captura >= (date_trunc('month', (CURRENT_TIMESTAMP AT TIME ZONE 'America/Sao_Paulo')) - INTERVAL '18 months')::date
     ORDER BY vetor.embedding <=> %s::vector, ofertas.id
     LIMIT %s
-    """
+"""
 )
 
 OFERTAS_BUSCA_CURSOR_SQL = (
@@ -126,7 +128,7 @@ OFERTAS_BUSCA_CURSOR_SQL = (
       AND (vetor.embedding <=> %s::vector, ofertas.id) > (%s, %s)
     ORDER BY vetor.embedding <=> %s::vector, ofertas.id
     LIMIT %s
-    """
+"""
 )
 
 NICHOS_CONCLUIDOS_SQL = """
@@ -975,10 +977,39 @@ def _corpo_dialogo(oferta: dict) -> None:
                 _link_loja(destino)
 
     _escrever_fornecedor(oferta)
+    render_shopify_export_controls(oferta, on_export=_solicitar_exportacao_shopify_ui)
 
     url = _url_http(oferta.get("url_destino"))
     if url:
         _link_loja(url)
+
+
+def render_shopify_export_controls(oferta: dict, *, on_export) -> None:
+    """Badges de validação da Fase 1 e botão idempotente de exportação para Shopify via integracao_evento."""
+    url_ok = bool(oferta.get("url_canonica_verificada"))
+    score_forn = float(oferta.get("fornecedor_score_confianca") or 0)
+    score_ia = float(oferta.get("score_auditoria_ia") or 0)
+    ja_exportada = bool(oferta.get("shopify_product_id"))
+
+    with st.container(border=True):
+        c1, c2, c3 = st.columns(3)
+        c1.caption("URL Oficial Verificada")
+        c1.write("Verificada" if url_ok else "Bloqueada")
+        c2.caption("Score do Fornecedor")
+        c2.write(f"{score_forn:.0f}/100")
+        c3.caption("Nota do Auditor IA")
+        c3.write(f"{score_ia:.1f}/10")
+
+        motivo_bloqueio = str(oferta.get("motivo_bloqueio_url") or "").strip()
+        if motivo_bloqueio:
+            st.caption(f"Bloqueio: {motivo_bloqueio}")
+
+        pode_exportar = url_ok and score_ia >= 8.0 and not ja_exportada
+        rotulo = "Já exportado para Shopify" if ja_exportada else "Exportar para Shopify"
+        if st.button(rotulo, key=f"export-shopify-{oferta.get('id')}", disabled=not pode_exportar):
+            on_export(oferta)
+            st.success("Exportação para rascunho Shopify enfileirada.")
+            st.rerun()
 
 
 def _zerar_paginacao() -> None:
@@ -1285,6 +1316,27 @@ VALUES (
     0
 )
 """
+
+SQL_SOLICITAR_EXPORTACAO_SHOPIFY = """
+INSERT INTO integracao_evento (estado, corpo, tentativas)
+VALUES (
+    'pendente',
+    jsonb_build_object('oferta_id', %(oferta_id)s, 'tipo', 'exportar_shopify'),
+    0
+)
+"""
+
+
+def solicitar_exportacao_shopify(conn, oferta_id: int) -> None:
+    """Enfileira a exportação 1-clique na tabela integracao_evento respeitando streamlit_readonly."""
+    with conn.cursor() as cur:
+        cur.execute(SQL_SOLICITAR_EXPORTACAO_SHOPIFY, {"oferta_id": int(oferta_id)})
+
+
+def _solicitar_exportacao_shopify_ui(oferta: dict) -> None:
+    oferta_id = oferta.get("id")
+    if isinstance(oferta_id, int) and not isinstance(oferta_id, bool):
+        solicitar_exportacao_shopify(get_connection(), oferta_id)
 
 
 def _ids_selecionados(ofertas: list[dict]) -> list[int]:

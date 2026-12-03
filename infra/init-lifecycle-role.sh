@@ -40,7 +40,11 @@ GRANT UPDATE (
     paridade_fonte,
     frete_estimado_brl,
     imposto_estimado_brl,
-    margem_liquida_brl
+    margem_liquida_brl,
+    lifecycle_status,
+    shopify_product_id,
+    shopify_exported_at,
+    motivo_bloqueio_url
 ) ON TABLE ofertas TO lifecycle_writer;
 
 DO $$
@@ -62,6 +66,9 @@ BEGIN
   END IF;
   IF to_regclass('public.integracao_evento') IS NOT NULL THEN
     GRANT SELECT, UPDATE ON TABLE integracao_evento TO lifecycle_writer;
+  END IF;
+  IF to_regclass('public.financial_parameters') IS NOT NULL THEN
+    GRANT SELECT, UPDATE ON TABLE financial_parameters TO lifecycle_writer;
   END IF;
 END $$;
 SQL

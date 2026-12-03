@@ -57,6 +57,8 @@ SELECT id, url_video_r2
 FROM ofertas
 WHERE score < 40
   AND data_ultima_captura < NOW() - INTERVAL '30 days'
+  AND shopify_product_id IS NULL
+  AND lifecycle_status = 'minerado'
   AND (
     status_qualificacao <> 'processando_ia'
     OR processamento_iniciado_em < NOW() - INTERVAL '2 hours'
@@ -71,6 +73,8 @@ FROM ofertas
 WHERE id = %s
   AND score < 40
   AND data_ultima_captura < NOW() - INTERVAL '30 days'
+  AND shopify_product_id IS NULL
+  AND lifecycle_status = 'minerado'
   AND (
     status_qualificacao <> 'processando_ia'
     OR processamento_iniciado_em < NOW() - INTERVAL '2 hours'

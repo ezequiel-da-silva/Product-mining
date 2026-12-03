@@ -79,6 +79,19 @@ CREATE TABLE IF NOT EXISTS ofertas (
     cogs_brl NUMERIC(12, 2),
     paridade_vigencia DATE,
     paridade_fonte VARCHAR(20),
+    lifecycle_status VARCHAR(24) NOT NULL DEFAULT 'minerado',
+    shopify_product_id VARCHAR(64) NULL,
+    shopify_exported_at TIMESTAMPTZ NULL,
+    url_canonica_verificada BOOLEAN NOT NULL DEFAULT FALSE,
+    canonical_supplier_url TEXT NULL,
+    fornecedor_score_confianca NUMERIC(5, 2) NOT NULL DEFAULT 0,
+    score_auditoria_ia NUMERIC(4, 2) NOT NULL DEFAULT 0,
+    motivo_bloqueio_url TEXT NULL,
+    oferta_hormozi_json JSONB NULL,
+    objecoes_belfort_json JSONB NULL,
+    cogs_usd NUMERIC(10, 2) NULL,
+    ciclo_recompra_dias INTEGER NOT NULL DEFAULT 0,
+    pontos_resgate INTEGER NOT NULL DEFAULT 0,
     CONSTRAINT ofertas_status_qualificacao_check
         CHECK (status_qualificacao IN ('pendente', 'pendente_lp', 'processando_ia', 'concluido', 'descartado_local')),
     CONSTRAINT ofertas_score_check
@@ -105,7 +118,17 @@ CREATE TABLE IF NOT EXISTS ofertas (
         CHECK (
             tipo_angulo IS NULL
             OR tipo_angulo IN ('dor_problema', 'demonstracao', 'prova_social_ugc', 'comparativo')
-        )
+        ),
+    CONSTRAINT ofertas_lifecycle_status_check
+        CHECK (lifecycle_status IN ('minerado', 'em_cotacao', 'teste_trafego', 'escalando', 'arquivado')),
+    CONSTRAINT ofertas_ciclo_recompra_dias_check
+        CHECK (ciclo_recompra_dias IN (0, 30, 60, 90)),
+    CONSTRAINT ofertas_pontos_resgate_check
+        CHECK (pontos_resgate >= 0),
+    CONSTRAINT ofertas_fornecedor_score_check
+        CHECK (fornecedor_score_confianca >= 0 AND fornecedor_score_confianca <= 100),
+    CONSTRAINT ofertas_score_auditoria_ia_check
+        CHECK (score_auditoria_ia >= 0 AND score_auditoria_ia <= 10)
 );
 
 ALTER TABLE ofertas

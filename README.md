@@ -270,7 +270,7 @@ permanece para a tentativa seguinte.
 .\infra\minerar.ps1 -Term "skin care"
 ```
 
-A conclusão aparece como `Varredura no ar: Modo Stealth ativado.` Enquanto o extrator estiver no ar, deixe essa aba da Biblioteca quieta: ele é quem controla a página.
+A conclusão aparece como `Varredura no ar: Modo Stealth ativado.` Enquanto o extrator estiver no ar, deixe essa aba da Biblioteca quieta: ele é quem controla a página. Para minerar outra palavra-chave depois, rode o mesmo comando com o termo novo; o script para o extrator atual, deixa o Chrome e a ponte no ar, troca a busca e sobe o extrator de novo.
 
 * **Pausar a mineração:** para só o `ad-producer`. O Chrome, a ponte CDP e os workers continuam no ar.
 

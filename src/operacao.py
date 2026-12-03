@@ -156,7 +156,11 @@ def _oferta_do_evento(cur, corpo: dict) -> dict:
     cur.execute(
         """
         SELECT id, nicho, copy_texto, venda_brl, cogs_brl, margem_liquida_brl,
-               url_destino, fornecedor_url, provas_sociais
+               url_destino, fornecedor_url, provas_sociais,
+               lifecycle_status, shopify_product_id, url_canonica_verificada,
+               fornecedor_score_confianca, score_auditoria_ia,
+               oferta_hormozi_json, objecoes_belfort_json, cogs_usd,
+               ciclo_recompra_dias, pontos_resgate
         FROM ofertas
         WHERE id = %(id)s
         """,
@@ -354,18 +358,72 @@ def _lembrar_corpo(evento_id: int, corpo: dict) -> None:
         conn.commit()
 
 
+def _registrar_exportacao_shopify(oferta_id: int, shopify_product_id: str) -> None:
+    with _pool().connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE ofertas
+                SET shopify_product_id = %(shopify_id)s,
+                    shopify_exported_at = CURRENT_TIMESTAMP,
+                    lifecycle_status = 'em_cotacao'
+                WHERE id = %(id)s
+                  AND shopify_product_id IS NULL
+                """,
+                {"id": oferta_id, "shopify_id": shopify_product_id},
+            )
+        conn.commit()
+
+
+def _exportar_graphql_shopify(enriquecido: dict) -> str:
+    from decimal import Decimal
+    from src.ia.offer_generator import ObjecaoBelfortSchema, OfertaHormoziSchema
+    from src.integrations.shopify_exporter import ShopifyExportPayload, ShopifyGraphQLExporter
+    from src.loja import fotos_assinadas
+
+    token = ler_segredo("SHOPIFY_ADMIN_TOKEN").strip()
+    loja = ler_segredo("LOJA_SHOPIFY_DOMINIO").strip()
+    if not token or not loja:
+        raise RuntimeError("Credenciais Shopify ausentes para exportação GraphQL.")
+
+    hormozi = OfertaHormoziSchema.model_validate(enriquecido["oferta_hormozi_json"])
+    objecoes = tuple(
+        ObjecaoBelfortSchema.model_validate(item) for item in (enriquecido.get("objecoes_belfort_json") or [])
+    )
+    oferta_id = int(enriquecido["oferta_id"])
+    payload = ShopifyExportPayload(
+        oferta_id=oferta_id,
+        title=str(enriquecido.get("nicho") or f"Oferta {oferta_id}")[:255],
+        description_html=str(enriquecido.get("copy_texto") or "")[:5000],
+        price_brl=Decimal(str(enriquecido["venda_brl"])),
+        sku=f"OFERTA-{oferta_id}",
+        image_urls=tuple(fotos_assinadas(enriquecido.get("provas_sociais"))),
+        oferta_hormozi=hormozi,
+        objecoes_belfort=objecoes,
+        cogs_usd=Decimal(str(enriquecido["cogs_usd"])),
+        ciclo_recompra_dias=int(enriquecido.get("ciclo_recompra_dias") or 0),
+        pontos_resgate=int(enriquecido.get("pontos_resgate") or 0),
+    )
+    exporter = ShopifyGraphQLExporter(shop_domain=loja, admin_token=token)
+    return exporter.export_draft_product(payload)
+
+
 def _enriquecer(evento_id: int, corpo: dict, loja: bool) -> dict:
     with _pool().connection() as conn:
         with conn.cursor() as cur:
             enriquecido = _oferta_do_evento(cur, corpo)
         conn.commit()
-    if not loja or enriquecido.get("loja_produto_id"):
+    if not loja or enriquecido.get("loja_produto_id") or enriquecido.get("shopify_product_id"):
         return enriquecido
-    from src.loja import rascunho_shopify
+    if enriquecido.get("tipo") == "exportar_shopify" and enriquecido.get("oferta_hormozi_json"):
+        identificador = _exportar_graphql_shopify(enriquecido)
+        _registrar_exportacao_shopify(int(enriquecido["oferta_id"]), identificador)
+    else:
+        from src.loja import rascunho_shopify
 
-    identificador = rascunho_shopify(enriquecido)
-    if not identificador:
-        raise RuntimeError("rascunho da loja não foi criado")
+        identificador = rascunho_shopify(enriquecido)
+        if not identificador:
+            raise RuntimeError("rascunho da loja não foi criado")
     enriquecido["loja_produto_id"] = identificador
     _lembrar_corpo(evento_id, enriquecido)
     return enriquecido

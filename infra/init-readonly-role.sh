@@ -75,6 +75,9 @@ BEGIN
   IF to_regclass('public.variacao_copy') IS NOT NULL THEN
     GRANT SELECT ON TABLE variacao_copy TO streamlit_readonly;
   END IF;
+  IF to_regclass('public.financial_parameters') IS NOT NULL THEN
+    GRANT SELECT ON TABLE financial_parameters TO streamlit_readonly;
+  END IF;
 END $$;
 
 DO $$

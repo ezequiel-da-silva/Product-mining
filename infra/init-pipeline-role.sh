@@ -99,7 +99,20 @@ GRANT UPDATE (
     imposto_estimado_brl,
     margem_liquida_brl,
     tem_order_bump,
-    preco_bump
+    preco_bump,
+    lifecycle_status,
+    shopify_product_id,
+    shopify_exported_at,
+    url_canonica_verificada,
+    canonical_supplier_url,
+    fornecedor_score_confianca,
+    score_auditoria_ia,
+    motivo_bloqueio_url,
+    oferta_hormozi_json,
+    objecoes_belfort_json,
+    cogs_usd,
+    ciclo_recompra_dias,
+    pontos_resgate
 ) ON TABLE ofertas TO pipeline_writer;
 
 DO $$
@@ -146,6 +159,9 @@ BEGIN
   END IF;
   IF to_regclass('public.variacao_copy') IS NOT NULL THEN
     GRANT SELECT, INSERT ON TABLE variacao_copy TO pipeline_writer;
+  END IF;
+  IF to_regclass('public.financial_parameters') IS NOT NULL THEN
+    GRANT SELECT ON TABLE financial_parameters TO pipeline_writer;
   END IF;
   IF to_regclass('public.variacao_copy_id_seq') IS NOT NULL THEN
     GRANT USAGE, SELECT ON SEQUENCE variacao_copy_id_seq TO pipeline_writer;
