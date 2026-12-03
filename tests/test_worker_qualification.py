@@ -767,3 +767,53 @@ def test_qualificacao_retenta_antes_do_descarte(monkeypatch):
 
     avaliar_oferta.retry.assert_called_once()
     send_task.assert_not_called()
+
+
+def _campos(url, cta="Comprar agora", video="https://video.fbcdn.net/ad.mp4"):
+    return {"video_url": video, "tipo_cta": cta, "url_destino": url}
+
+
+def test_loja_com_dominio_proprio_e_path_de_produto_pontua():
+    assert _calcular_score(_campos("https://www.sallve.com.br/products/spray-corporal")) == 55
+    assert _calcular_score(_campos("https://loja.exemplo.com.br/produto/serum-c")) == 55
+
+
+def test_ver_detalhes_conta_como_cta_comercial():
+    assert _calcular_score(_campos("https://www.losskin.com.br/products/kit", cta="Ver detalhes")) == 55
+
+
+def test_bilheteria_e_evento_zeram_o_score():
+    assert _calcular_score(_campos("https://checkout2.bilheteriadigital.com/vintage-culture")) == 0
+    assert _calcular_score(_campos("https://www.ticketsports.com.br/e/corrida")) == 0
+    assert _calcular_score(_campos("https://www.sympla.com.br/evento/x")) == 0
+
+
+def test_perfil_social_e_marketplace_ficam_no_teto_baixo():
+    assert _calcular_score(_campos("https://instagram.com/dra.fulana", cta="Acessar o perfil do Instagram")) == 10
+    assert _calcular_score(_campos("https://wa.me/5511999999999")) == 10
+    assert _calcular_score(_campos("https://lista.mercadolivre.com.br/_CustId_1")) == 10
+
+
+def test_checkout_generico_sem_loja_nao_pontua_como_loja():
+    assert _calcular_score(_campos("https://pagina.exemplo.com/checkout")) == 30
+
+
+def test_reprocesso_funil_descarta_evento_e_escolhe_as_melhores():
+    from src.reprocesso_funil import reclassificar
+
+    linhas = [
+        {"id": 1, "url_destino": "https://checkout2.bilheteriadigital.com/x", "tipo_cta": "Comprar agora",
+         "url_video_r2": "https://r2/x.mp4", "score": 55},
+        {"id": 2, "url_destino": "https://loja.exemplo.com/products/a", "tipo_cta": "Comprar agora",
+         "url_video_r2": "https://r2/a.mp4", "score": 30},
+        {"id": 3, "url_destino": "https://instagram.com/perfil", "tipo_cta": "Saiba mais",
+         "url_video_r2": "https://r2/b.mp4", "score": 30},
+        {"id": 4, "url_destino": "https://loja.exemplo.com/products/b", "tipo_cta": "Comprar agora",
+         "url_video_r2": None, "score": 15},
+    ]
+    plano = reclassificar(linhas, lote=5)
+    assert plano["descartar"] == [1]
+    assert [linha["id"] for linha in plano["despachar"]] == [2]
+    assert plano["novos_scores"][2] == 55
+    assert plano["novos_scores"][3] == 10
+    assert plano["elegiveis"] == 1

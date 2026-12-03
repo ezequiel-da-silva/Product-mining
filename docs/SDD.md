@@ -53,5 +53,7 @@ As migrações vão de `001` a `028`. O mapa do que entrou e do que continua de 
 - A rede `dados` é internal. A rede `borda` leva o dashboard e a saída dos workers. O PgBouncer fica em modo transação. O `userlist.txt` vive em tmpfs e a rotação de senha manda `SIGHUP`.
 - Visão: OCR do primeiro quadro, cortes nos 30 primeiros segundos e fingerprint de áudio com folga de quatro quadros.
 - O rascunho de loja é só Shopify, em `rascunho_shopify`. WooCommerce é marcador de host, junto com Yampi e Cartpanda.
+- Fluxo da ponte: Minerador → rascunho (DRAFT) na Shopify com preço, imagens e os 5 metafields `custom.*` → revisão humana muda para ACTIVE na Shopify → webhook `products/update` da Shopify → `next-dato` sincroniza o DatoCMS. O minerador não guarda segredo de webhook, DatoCMS nem URL do site.
+- O token Admin vem de `SHOPIFY_ADMIN_TOKEN` (estático, prioridade) ou de OAuth `client_credentials` com `SHOPIFY_CLIENT_ID` e `SHOPIFY_API_SECRET_KEY`, em `resolve_shopify_admin_token`. O token fica em cache no processo e é renovado dez minutos antes de expirar. O segredo só sai para um domínio `*.myshopify.com`, sem seguir redirect, e o erro mostra só o status HTTP. O domínio vem de `SHOPIFY_STORE_DOMAIN`, com `LOJA_SHOPIFY_DOMINIO` como alternativa.
 - O cache de embedding é por hash de texto. Não há context cache do Gemini. A extração usa `thinking_budget` 0.
 - O juiz de 2% só chama a API quando `MODELO_JUIZ` é outro modelo. HTTP 429 interrompe o lote e não devolve a tarefa à fila.

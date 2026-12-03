@@ -54,11 +54,21 @@ def rascunho_shopify(oferta: dict) -> str | None:
     """Cria um produto em rascunho. Devolve o id da loja, ou None se a loja não está configurada."""
     if os.environ.get("LOJA_DESTINO", "").strip() != "shopify":
         return None
-    token = ler_segredo("SHOPIFY_ADMIN_TOKEN").strip()
-    loja = _loja_publica(ler_segredo("LOJA_SHOPIFY_DOMINIO"))
+    dominio = ler_segredo("SHOPIFY_STORE_DOMAIN").strip() or ler_segredo("LOJA_SHOPIFY_DOMINIO")
+    loja = _loja_publica(dominio)
     preco = oferta.get("venda_brl")
     liquida = oferta.get("margem_liquida_brl")
-    if not token or not loja or preco is None or liquida is None:
+    if not loja or preco is None or liquida is None:
+        return None
+    token = ler_segredo("SHOPIFY_ADMIN_TOKEN").strip()
+    if not token:
+        from src.integrations.shopify_exporter import ShopifyExportError, resolve_shopify_admin_token
+
+        try:
+            token = resolve_shopify_admin_token(loja)
+        except (ShopifyExportError, requests.RequestException):
+            return None
+    if not token:
         return None
     try:
         if Decimal(str(liquida)) <= 0:

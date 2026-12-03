@@ -124,7 +124,9 @@ def coletar_paridade_cambio() -> dict:
 
 
 def _loja_configurada() -> bool:
-    return os.environ.get("LOJA_DESTINO", "").strip() == "shopify" and bool(ler_segredo("SHOPIFY_ADMIN_TOKEN").strip())
+    from src.integrations.shopify_exporter import shopify_configurada
+
+    return shopify_configurada()
 
 
 def _reivindicar_eventos(cur) -> list[dict]:
@@ -381,11 +383,6 @@ def _exportar_graphql_shopify(enriquecido: dict) -> str:
     from src.integrations.shopify_exporter import ShopifyExportPayload, ShopifyGraphQLExporter
     from src.loja import fotos_assinadas
 
-    token = ler_segredo("SHOPIFY_ADMIN_TOKEN").strip()
-    loja = ler_segredo("LOJA_SHOPIFY_DOMINIO").strip()
-    if not token or not loja:
-        raise RuntimeError("Credenciais Shopify ausentes para exportação GraphQL.")
-
     hormozi = OfertaHormoziSchema.model_validate(enriquecido["oferta_hormozi_json"])
     objecoes = tuple(
         ObjecaoBelfortSchema.model_validate(item) for item in (enriquecido.get("objecoes_belfort_json") or [])
@@ -404,7 +401,7 @@ def _exportar_graphql_shopify(enriquecido: dict) -> str:
         ciclo_recompra_dias=int(enriquecido.get("ciclo_recompra_dias") or 0),
         pontos_resgate=int(enriquecido.get("pontos_resgate") or 0),
     )
-    exporter = ShopifyGraphQLExporter(shop_domain=loja, admin_token=token)
+    exporter = ShopifyGraphQLExporter.from_env()
     return exporter.export_draft_product(payload)
 
 

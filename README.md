@@ -246,6 +246,33 @@ A revisão que roda a cada dois minutos também busca o fornecedor de até cinco
 
 Em um volume que já existe, a migração `019_cogs_fornecedor_e_provas` cria essas colunas. Rode `./infra/apply-migrations.sh` antes de subir o worker novo.
 
+## Shopify: rascunho e token automático
+
+O minerador fala só com a Shopify. O fluxo é: Minerador → produto em DRAFT na Shopify (preço, imagens e os 5 metafields `custom.*`) → uma pessoa revisa e muda para ACTIVE → a Shopify dispara o webhook `products/update` → o `next-dato` sincroniza o DatoCMS. O minerador não guarda segredo de webhook, DatoCMS nem URL do site.
+
+No `.env`, configure (veja `.env.example`):
+
+```
+SHOPIFY_ADMIN_API_VERSION=2026-07
+SHOPIFY_STORE_DOMAIN=sua-loja.myshopify.com
+SHOPIFY_CLIENT_ID=...
+SHOPIFY_API_SECRET_KEY=shpss_...
+LOJA_DESTINO=shopify
+```
+
+O token Admin é obtido por OAuth `client_credentials` e renovado sozinho, dez minutos antes de expirar. Se `SHOPIFY_ADMIN_TOKEN` (`shpat_`) estiver definido, ele tem prioridade. `LOJA_SHOPIFY_DOMINIO` segue valendo como alternativa a `SHOPIFY_STORE_DOMAIN`. Só o `celery-beat` recebe essas variáveis. Depois de mudar o `.env`, reconstrua só ele: `docker.exe compose up -d --no-deps --build celery-beat`.
+
+## Reavaliar as pendentes
+
+Loja é reconhecida por plataforma (`shopify`, `yampi`, `cartpanda`...) ou por caminho de produto (`/products/`, `/produto/`, `/collections/`). Bilheteria e evento zeram o score. Instagram, WhatsApp e marketplace ficam no teto de 10. Para reaplicar essas regras às ofertas já capturadas e mandar um lote ao Gemini:
+
+```
+docker.exe exec spy_worker_qualification python -m src.reprocesso_funil --lote 50            # simulação
+docker.exe exec spy_worker_qualification python -m src.reprocesso_funil --lote 50 --aplicar  # grava e despacha
+```
+
+A análise exige cota do Gemini. Na camada gratuita o limite é de 20 chamadas por dia por modelo; acima disso as tarefas voltam com erro 429.
+
 ## Expiração de ofertas fracas
 
 Todos os dias, às 03:00, o contêiner `celery-beat` remove ofertas com score abaixo de 40

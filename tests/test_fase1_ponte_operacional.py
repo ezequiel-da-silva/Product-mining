@@ -16,10 +16,17 @@ from src.ia.offer_generator import (
     OfertaHormoziSchema,
     generate_structured_offer,
 )
+import pytest
+
+from src.integrations import shopify_exporter
 from src.integrations.shopify_exporter import (
+    ShopifyExportError,
     ShopifyExportPayload,
     ShopifyGraphQLExporter,
     build_metafields_input,
+    resolve_shopify_admin_token,
+    resolve_shopify_store_domain,
+    shopify_configurada,
 )
 from src.qualification.link_authenticator import (
     SupplierMetrics,
@@ -298,3 +305,131 @@ def test_payload_graphql_5_metafields_e_versao_api_por_env(monkeypatch) -> None:
     assert product_id == "gid://shopify/Product/123"
     assert fake_post.call_count == 3
     assert "/admin/api/2026-10/graphql.json" in fake_post.call_args_list[0].args[0]
+
+
+DOMINIO = "loja-teste.myshopify.com"
+SEGREDO = "shpss_segredo_super_secreto"
+
+
+@pytest.fixture
+def ambiente_oauth(monkeypatch):
+    shopify_exporter._TOKEN_CACHE.clear()
+    monkeypatch.setattr(shopify_exporter, "ler_segredo", lambda nome, *a, **k: __import__("os").environ.get(nome, ""))
+    for nome in (
+        "SHOPIFY_ADMIN_TOKEN",
+        "SHOPIFY_STORE_DOMAIN",
+        "LOJA_SHOPIFY_DOMINIO",
+        "SHOPIFY_CLIENT_ID",
+        "SHOPIFY_API_SECRET_KEY",
+        "LOJA_DESTINO",
+    ):
+        monkeypatch.delenv(nome, raising=False)
+    monkeypatch.setenv("SHOPIFY_CLIENT_ID", "client-id-1")
+    monkeypatch.setenv("SHOPIFY_API_SECRET_KEY", SEGREDO)
+    yield
+    shopify_exporter._TOKEN_CACHE.clear()
+
+
+def _resposta_oauth(token="shpat_novo", expires_in=86400, status=200):
+    resp = MagicMock(status_code=status, text=f"corpo com {SEGREDO}")
+    resp.json.return_value = {"access_token": token, "expires_in": expires_in}
+    return resp
+
+
+def test_token_estatico_vence_e_nao_usa_rede(ambiente_oauth, monkeypatch) -> None:
+    monkeypatch.setenv("SHOPIFY_ADMIN_TOKEN", "shpat_estatico")
+    post = MagicMock()
+    assert resolve_shopify_admin_token(DOMINIO, http_post=post) == "shpat_estatico"
+    post.assert_not_called()
+
+
+def test_client_credentials_busca_uma_vez_e_usa_cache(ambiente_oauth) -> None:
+    post = MagicMock(return_value=_resposta_oauth("shpat_a"))
+    assert resolve_shopify_admin_token(DOMINIO, http_post=post) == "shpat_a"
+    assert resolve_shopify_admin_token(DOMINIO, http_post=post) == "shpat_a"
+    assert post.call_count == 1
+    args, kwargs = post.call_args
+    assert args[0] == f"https://{DOMINIO}/admin/oauth/access_token"
+    assert kwargs["json"] == {
+        "client_id": "client-id-1",
+        "client_secret": SEGREDO,
+        "grant_type": "client_credentials",
+    }
+    assert kwargs["allow_redirects"] is False
+    assert kwargs["timeout"] == (4, 10)
+
+
+def test_token_expirado_e_renovado(ambiente_oauth, monkeypatch) -> None:
+    post = MagicMock(side_effect=[_resposta_oauth("shpat_1"), _resposta_oauth("shpat_2")])
+    agora = [1_000_000.0]
+    monkeypatch.setattr(shopify_exporter.time, "time", lambda: agora[0])
+    assert resolve_shopify_admin_token(DOMINIO, http_post=post) == "shpat_1"
+    agora[0] += 86400 - 599  # dentro dos 10 minutos finais: já deve renovar
+    assert resolve_shopify_admin_token(DOMINIO, http_post=post) == "shpat_2"
+    assert post.call_count == 2
+
+
+def test_sem_credenciais_levanta_erro_claro(ambiente_oauth, monkeypatch) -> None:
+    monkeypatch.delenv("SHOPIFY_CLIENT_ID")
+    post = MagicMock()
+    with pytest.raises(ShopifyExportError, match="SHOPIFY_ADMIN_TOKEN ou o par SHOPIFY_CLIENT_ID"):
+        resolve_shopify_admin_token(DOMINIO, http_post=post)
+    post.assert_not_called()
+
+
+@pytest.mark.parametrize("dominio", ["evil.com", "loja.myshopify.com.evil.com", "http://169.254.169.254", ""])
+def test_dominio_fora_de_myshopify_e_rejeitado_sem_rede(ambiente_oauth, dominio) -> None:
+    post = MagicMock()
+    with pytest.raises(ShopifyExportError):
+        resolve_shopify_admin_token(dominio, http_post=post)
+    post.assert_not_called()
+
+
+def test_erro_oauth_nao_vaza_segredo(ambiente_oauth) -> None:
+    post = MagicMock(return_value=_resposta_oauth(status=403))
+    with pytest.raises(ShopifyExportError) as erro:
+        resolve_shopify_admin_token(DOMINIO, http_post=post)
+    assert "403" in str(erro.value)
+    assert SEGREDO not in str(erro.value)
+    assert "client-id-1" not in str(erro.value)
+
+
+def test_dominio_prefere_novo_nome_e_cai_no_antigo(ambiente_oauth, monkeypatch) -> None:
+    monkeypatch.setenv("LOJA_SHOPIFY_DOMINIO", "https://antiga.myshopify.com/")
+    assert resolve_shopify_store_domain() == "antiga.myshopify.com"
+    monkeypatch.setenv("SHOPIFY_STORE_DOMAIN", DOMINIO)
+    assert resolve_shopify_store_domain() == DOMINIO
+    monkeypatch.setenv("SHOPIFY_STORE_DOMAIN", "site.example.com")
+    assert resolve_shopify_store_domain() == ""
+
+
+def test_shopify_configurada_exige_destino_dominio_e_credencial(ambiente_oauth, monkeypatch) -> None:
+    assert shopify_configurada() is False
+    monkeypatch.setenv("LOJA_DESTINO", "shopify")
+    assert shopify_configurada() is False  # sem domínio
+    monkeypatch.setenv("SHOPIFY_STORE_DOMAIN", DOMINIO)
+    assert shopify_configurada() is True  # par client_credentials
+    monkeypatch.delenv("SHOPIFY_API_SECRET_KEY")
+    assert shopify_configurada() is False
+    monkeypatch.setenv("SHOPIFY_ADMIN_TOKEN", "shpat_x")
+    assert shopify_configurada() is True
+
+
+def test_graphql_401_descarta_token_e_repete_uma_vez(ambiente_oauth, monkeypatch) -> None:
+    monkeypatch.setenv("SHOPIFY_STORE_DOMAIN", DOMINIO)
+    oauth = MagicMock(side_effect=[_resposta_oauth("shpat_velho"), _resposta_oauth("shpat_fresco")])
+    exporter = ShopifyGraphQLExporter.from_env(http_post=oauth)
+    respostas = [
+        MagicMock(status_code=401, text="unauthorized"),
+        MagicMock(status_code=200, json=lambda: {"data": {"ok": True}}),
+    ]
+    tokens_usados: list[str] = []
+
+    def graphql(url, **kwargs):
+        tokens_usados.append(kwargs["headers"]["X-Shopify-Access-Token"])
+        return respostas[len(tokens_usados) - 1]
+
+    exporter._http_post = graphql
+    assert exporter._graphql("query { x }", {}) == {"ok": True}
+    assert tokens_usados == ["shpat_velho", "shpat_fresco"]
+    assert oauth.call_count == 2

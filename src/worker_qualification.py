@@ -90,15 +90,45 @@ COMMERCIAL_CTAS = {
     "SAIBA_MAIS",
     "SAIBAR_MAIS",
     "SHOP_NOW",
+    "VER_DETALHES",
 }
+# Plataformas de loja, em qualquer parte da URL.
 ECOMMERCE_MARKERS = (
     "shopify",
     "yampi",
     "cartpanda",
     "nuvemshop",
     "tiendanube",
+    "mitiendanube",
     "woocommerce",
-    "checkout",
+    "lojaintegrada",
+)
+# Caminhos típicos de página de produto em loja com domínio próprio.
+PRODUTO_PATH_MARKERS = ("/products/", "/produto/", "/produtos/", "/collections/", "/colecoes/")
+# Destino que não é loja: perfil, conversa, marketplace de terceiros.
+HOSTS_SEM_LOJA = (
+    "instagram.com",
+    "wa.me",
+    "whatsapp.com",
+    "facebook.com",
+    "fb.me",
+    "mercadolivre.com.br",
+    "shopee.com.br",
+    "amazon.com.br",
+    "olx.com.br",
+)
+TETO_SEM_LOJA = 10
+# Ingresso, evento e inscrição não são produto físico: o score zera.
+HOSTS_E_PATHS_BLOQUEADOS = (
+    "bilheteria",
+    "ingresso",
+    "ticketsports",
+    "sympla",
+    "eventbrite",
+    "ticket360",
+    "eventim",
+    "inscricao",
+    "inscricoes",
 )
 VIDEO_HOST_SUFFIXES = ("fbcdn.net", "fbsbx.com")
 
@@ -185,9 +215,27 @@ def _extrair_payload(payload: dict) -> dict:
     }
 
 
+def _host_da_url(url: str) -> str:
+    return (urlsplit(url.strip()).hostname or "").lower()
+
+
+def _host_sem_loja(url: str) -> bool:
+    host = _host_da_url(url)
+    return any(host == base or host.endswith("." + base) for base in HOSTS_SEM_LOJA)
+
+
+def _url_bloqueada(url: str) -> bool:
+    normalized = url.lower()
+    return any(marker in normalized for marker in HOSTS_E_PATHS_BLOQUEADOS)
+
+
 def _url_ecommerce(url: str) -> bool:
     normalized = url.lower()
-    return any(marker in normalized for marker in ECOMMERCE_MARKERS)
+    if _url_bloqueada(normalized) or _host_sem_loja(normalized):
+        return False
+    return any(marker in normalized for marker in ECOMMERCE_MARKERS) or any(
+        marker in normalized for marker in PRODUTO_PATH_MARKERS
+    )
 
 
 def _calcular_score(campos: dict) -> int:
@@ -198,8 +246,13 @@ def _calcular_score(campos: dict) -> int:
         score += 15
 
     destination = campos.get("url_destino")
-    if isinstance(destination, str) and _url_ecommerce(destination):
-        score += 25
+    if isinstance(destination, str):
+        if _url_bloqueada(destination):
+            return 0
+        if _url_ecommerce(destination):
+            score += 25
+        elif _host_sem_loja(destination):
+            return min(score, TETO_SEM_LOJA)
 
     return min(score, TETO_HEURISTICO)
 

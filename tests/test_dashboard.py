@@ -750,3 +750,15 @@ def test_operacao_compara_p95_de_sete_dias_e_mantem_o_mes():
         texto_precos_janela([{"modelo_ia": "gemini-3.8-flash", "versao_preco_ia": "2026-10", "total": 2}])
         == "Preços usados nestes 14 dias: gemini-3.8-flash 2026-10 (2)."
     )
+
+
+def test_texto_funil_pendentes_explica_lista_vazia_e_some_quando_ha_concluidas():
+    from src.dashboard import texto_funil_pendentes
+
+    faixas = {"prontas": 12, "medias": 40, "baixas": 900, "total": 952}
+    texto = texto_funil_pendentes(faixas, 1)
+    assert "952 ofertas aguardam análise" in texto
+    assert "12 com score para o Gemini" in texto
+    assert texto_funil_pendentes(faixas, 500) is None
+    assert texto_funil_pendentes({"prontas": 0, "medias": 0, "baixas": 0, "total": 0}, 0) is None
+    assert texto_funil_pendentes(None, 0) is None

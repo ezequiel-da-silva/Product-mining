@@ -1538,6 +1538,45 @@ def _titulo_lista(em_busca: bool) -> None:
     st.caption(OFERTAS_RECENTES_LEGENDA)
 
 
+SQL_FUNIL_PENDENTES = """
+SELECT
+    COUNT(*) FILTER (WHERE score >= %(imediato)s AND url_video_r2 IS NOT NULL) AS prontas,
+    COUNT(*) FILTER (WHERE score >= 20 AND score < %(imediato)s) AS medias,
+    COUNT(*) FILTER (WHERE score < 20) AS baixas,
+    COUNT(*) AS total
+FROM ofertas
+WHERE status_qualificacao = 'pendente'
+"""
+
+
+def texto_funil_pendentes(faixas: dict | None, concluidas: int) -> str | None:
+    """Explica por que a lista está vazia ou curta, quando a maior parte da base ainda está pendente."""
+    if not faixas or not faixas.get("total"):
+        return None
+    total = int(faixas["total"])
+    if concluidas > 0 and concluidas * 20 >= total:
+        return None
+    return (
+        f"{total} ofertas aguardam análise: {int(faixas['prontas'])} com score para o Gemini, "
+        f"{int(faixas['medias'])} intermediárias e {int(faixas['baixas'])} de score baixo. "
+        "Só as ofertas analisadas aparecem aqui."
+    )
+
+
+def _aviso_funil(conn, concluidas: int) -> None:
+    from core.pontuacao import DESPACHO_IMEDIATO
+
+    try:
+        with conn.cursor() as cur:
+            cur.execute(SQL_FUNIL_PENDENTES, {"imediato": DESPACHO_IMEDIATO})
+            faixas = cur.fetchone()
+        texto = texto_funil_pendentes(faixas, concluidas)
+    except Exception:
+        return
+    if texto:
+        st.caption(texto)
+
+
 def _painel_ofertas(conn) -> None:
     if "ofertas_modo" not in st.session_state:
         _reiniciar_listagem()
@@ -1576,6 +1615,7 @@ def _painel_ofertas(conn) -> None:
         tem_mais=bool(st.session_state.get("ofertas_tem_mais")),
     )
     st.html(html_regiao_viva(anuncio))
+    _aviso_funil(conn, len(ofertas))
     if not ofertas:
         st.info("Nenhuma oferta concluída encontrada.")
         return

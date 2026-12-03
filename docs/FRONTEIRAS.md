@@ -1,6 +1,6 @@
 # Fronteiras
 
-Este documento separa o que a `main` faz do que continua fora do código. O rascunho de loja é só Shopify (`rascunho_shopify`). WooCommerce é um marcador de plataforma no host, ao lado de Yampi e Cartpanda. O cache que existe é o do embedding por hash de texto. Não há context cache do Gemini: a extração segue com `thinking_budget` 0.
+Este documento separa o que a `main` faz do que continua fora do código. O rascunho de loja é só Shopify (`rascunho_shopify`). O minerador não fala com o Next.js nem com o DatoCMS: ele cria o produto em DRAFT na Shopify, uma pessoa revisa e põe ACTIVE, e o webhook `products/update` da Shopify aciona o `next-dato`. Por isso o minerador não guarda segredo de webhook, DatoCMS nem URL do site. Só o `celery-beat` recebe credenciais Shopify (`SHOPIFY_CLIENT_ID` e `SHOPIFY_API_SECRET_KEY`, ou `SHOPIFY_ADMIN_TOKEN`); o `dashboard-ui` não recebe nenhuma. WooCommerce é um marcador de plataforma no host, ao lado de Yampi e Cartpanda. O cache que existe é o do embedding por hash de texto. Não há context cache do Gemini: a extração segue com `thinking_budget` 0.
 
 ## 1. Sessão da Biblioteca
 
