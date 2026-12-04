@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.10.0](https://github.com/ezequiel-da-silva/Product-mining/compare/v0.9.0...v0.10.0) (2026-12-04)
+
+
+### Features
+
+* add tipo_angulo field and related functionality ([7dc0cbf](https://github.com/ezequiel-da-silva/Product-mining/commit/7dc0cbf2c5d1cb22a45233bc08bd2a9ee8ea0c30))
+* enhance ofertas schema and Shopify integration ([b6a746a](https://github.com/ezequiel-da-silva/Product-mining/commit/b6a746a72bba74ed3aeda305179ef02774fdcc54))
+* enhance Shopify integration and add reprocessing functionality ([ca66dc7](https://github.com/ezequiel-da-silva/Product-mining/commit/ca66dc737c398dddeae9f9fcb15dc92c2bcc95ed))
+
 ## [0.9.0](https://github.com/ezequiel-da-silva/Product-mining/compare/v0.8.1...v0.9.0) (2026-11-09)
 
 
