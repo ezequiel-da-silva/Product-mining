@@ -9,10 +9,9 @@ from decimal import Decimal
 from typing import Callable
 
 import requests
+from core.celery_app import app
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
-
-from core.celery_app import app
 from src.financial.financial_calculator import (
     calculate_unit_economics,
     load_financial_parameters,
@@ -84,9 +83,7 @@ def evaluate_active_suppliers(
             )
             continue
 
-        cogs_usd = snap.current_cogs_usd or (
-            Decimal(str(row["cogs_usd"])) if row.get("cogs_usd") is not None else None
-        )
+        cogs_usd = snap.current_cogs_usd or (Decimal(str(row["cogs_usd"])) if row.get("cogs_usd") is not None else None)
         sale_price_brl = Decimal(str(row["venda_brl"])) if row.get("venda_brl") is not None else None
         if cogs_usd is None or sale_price_brl is None:
             continue

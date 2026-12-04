@@ -7,7 +7,6 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-
 from src.cambio import coletar_paridades
 
 CENTAVO = Decimal("0.01")
@@ -85,11 +84,7 @@ def calculate_unit_economics(
     cogs_usd_q = _q2(cogs_usd)
     cogs_brl = _q2(cogs_usd_q * params.usd_to_brl)
 
-    variable_rate = (
-        params.simples_nacional_pct
-        + params.gateway_antecipacao_pct
-        + params.reserva_devolucao_pct
-    )
+    variable_rate = params.simples_nacional_pct + params.gateway_antecipacao_pct + params.reserva_devolucao_pct
     if variable_rate >= UM:
         raise ValueError("Soma de alíquotas variáveis não pode ser >= 100%.")
 

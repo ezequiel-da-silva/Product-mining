@@ -10,9 +10,8 @@ from decimal import Decimal
 from typing import Any, Callable
 
 import requests
-from pydantic import BaseModel, ConfigDict, Field
-
 from core.secrets import ler_segredo
+from pydantic import BaseModel, ConfigDict, Field
 from src.ia.offer_generator import ObjecaoBelfortSchema, OfertaHormoziSchema
 
 DEFAULT_SHOPIFY_API_VERSION = "2026-07"
@@ -69,9 +68,7 @@ def resolve_shopify_admin_token(
 
     client_id, client_secret = _par_client_credentials()
     if not client_id or not client_secret:
-        raise ShopifyExportError(
-            "Configure SHOPIFY_ADMIN_TOKEN ou o par SHOPIFY_CLIENT_ID + SHOPIFY_API_SECRET_KEY."
-        )
+        raise ShopifyExportError("Configure SHOPIFY_ADMIN_TOKEN ou o par SHOPIFY_CLIENT_ID + SHOPIFY_API_SECRET_KEY.")
 
     dominio = shop_domain.strip().rstrip("/").lower()
     if not _DOMINIO_SHOPIFY.fullmatch(dominio):
@@ -287,10 +284,7 @@ class ShopifyGraphQLExporter:
         return body["data"]
 
     def export_draft_product(self, payload: ShopifyExportPayload) -> str:
-        media = [
-            {"originalSource": url, "mediaContentType": "IMAGE"}
-            for url in payload.image_urls[:8]
-        ]
+        media = [{"originalSource": url, "mediaContentType": "IMAGE"} for url in payload.image_urls[:8]]
         created = self._graphql(
             MUTATION_PRODUCT_CREATE,
             {

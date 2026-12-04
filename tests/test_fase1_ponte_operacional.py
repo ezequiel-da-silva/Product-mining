@@ -4,6 +4,7 @@ import json
 from decimal import Decimal
 from unittest.mock import MagicMock
 
+import pytest
 from src.financial.financial_calculator import (
     FinancialParameters,
     calculate_unit_economics,
@@ -16,8 +17,6 @@ from src.ia.offer_generator import (
     OfertaHormoziSchema,
     generate_structured_offer,
 )
-import pytest
-
 from src.integrations import shopify_exporter
 from src.integrations.shopify_exporter import (
     ShopifyExportError,
@@ -281,7 +280,11 @@ def test_payload_graphql_5_metafields_e_versao_api_por_env(monkeypatch) -> None:
                     "data": {
                         "productVariantsBulkUpdate": {
                             "productVariants": [
-                                {"id": "gid://shopify/ProductVariant/456", "price": "149.90", "inventoryPolicy": "CONTINUE"}
+                                {
+                                    "id": "gid://shopify/ProductVariant/456",
+                                    "price": "149.90",
+                                    "inventoryPolicy": "CONTINUE",
+                                }
                             ],
                             "userErrors": [],
                         }

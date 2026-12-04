@@ -19,9 +19,9 @@ from google import genai
 from google.genai import types
 from google.genai.errors import ClientError
 from jinja2 import Template
-from pydantic import ValidationError
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
+from pydantic import ValidationError
 
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if BASE_DIR not in sys.path:
@@ -31,10 +31,10 @@ from core.celery_app import app  # noqa: E402
 from core.pontuacao import BONUS_ANALISE_IA, TETO_SCORE  # noqa: E402
 from core.secrets import ler_segredo  # noqa: E402
 from schemas import (  # noqa: E402
+    TIPOS_ANGULO,
     AnaliseAnuncioSchema,
     ParecerJuizSchema,
     PecasVariacaoSchema,
-    TIPOS_ANGULO,
     nicho_canonico,
     schema_geracao_angulo,
 )

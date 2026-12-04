@@ -802,14 +802,34 @@ def test_reprocesso_funil_descarta_evento_e_escolhe_as_melhores():
     from src.reprocesso_funil import reclassificar
 
     linhas = [
-        {"id": 1, "url_destino": "https://checkout2.bilheteriadigital.com/x", "tipo_cta": "Comprar agora",
-         "url_video_r2": "https://r2/x.mp4", "score": 55},
-        {"id": 2, "url_destino": "https://loja.exemplo.com/products/a", "tipo_cta": "Comprar agora",
-         "url_video_r2": "https://r2/a.mp4", "score": 30},
-        {"id": 3, "url_destino": "https://instagram.com/perfil", "tipo_cta": "Saiba mais",
-         "url_video_r2": "https://r2/b.mp4", "score": 30},
-        {"id": 4, "url_destino": "https://loja.exemplo.com/products/b", "tipo_cta": "Comprar agora",
-         "url_video_r2": None, "score": 15},
+        {
+            "id": 1,
+            "url_destino": "https://checkout2.bilheteriadigital.com/x",
+            "tipo_cta": "Comprar agora",
+            "url_video_r2": "https://r2/x.mp4",
+            "score": 55,
+        },
+        {
+            "id": 2,
+            "url_destino": "https://loja.exemplo.com/products/a",
+            "tipo_cta": "Comprar agora",
+            "url_video_r2": "https://r2/a.mp4",
+            "score": 30,
+        },
+        {
+            "id": 3,
+            "url_destino": "https://instagram.com/perfil",
+            "tipo_cta": "Saiba mais",
+            "url_video_r2": "https://r2/b.mp4",
+            "score": 30,
+        },
+        {
+            "id": 4,
+            "url_destino": "https://loja.exemplo.com/products/b",
+            "tipo_cta": "Comprar agora",
+            "url_video_r2": None,
+            "score": 15,
+        },
     ]
     plano = reclassificar(linhas, lote=5)
     assert plano["descartar"] == [1]

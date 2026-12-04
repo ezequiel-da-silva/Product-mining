@@ -379,6 +379,7 @@ def _registrar_exportacao_shopify(oferta_id: int, shopify_product_id: str) -> No
 
 def _exportar_graphql_shopify(enriquecido: dict) -> str:
     from decimal import Decimal
+
     from src.ia.offer_generator import ObjecaoBelfortSchema, OfertaHormoziSchema
     from src.integrations.shopify_exporter import ShopifyExportPayload, ShopifyGraphQLExporter
     from src.loja import fotos_assinadas

@@ -10,7 +10,6 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import requests
 from pydantic import BaseModel, ConfigDict, Field
-
 from src.landing import host_publico
 
 OFFICIAL_ALLOWED_DOMAINS: frozenset[str] = frozenset(
@@ -83,9 +82,7 @@ def is_official_domain(hostname: str | None) -> bool:
     if not hostname:
         return False
     host = hostname.strip().lower().rstrip(".")
-    return host in OFFICIAL_ALLOWED_DOMAINS or any(
-        host.endswith(f".{domain}") for domain in OFFICIAL_ALLOWED_DOMAINS
-    )
+    return host in OFFICIAL_ALLOWED_DOMAINS or any(host.endswith(f".{domain}") for domain in OFFICIAL_ALLOWED_DOMAINS)
 
 
 def clean_canonical_url(url: str) -> str:

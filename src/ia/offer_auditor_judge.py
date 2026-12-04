@@ -8,7 +8,6 @@ import re
 from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field
-
 from src.ia.offer_generator import GeneratedOfferBundle, StructuredLLMClient
 
 DEFAULT_JUDGE_MODEL = "gemini-3.8-pro"

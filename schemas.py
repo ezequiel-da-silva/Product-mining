@@ -175,7 +175,9 @@ class AnaliseAnuncioSchema(BaseModel):
 
 
 class PecasVariacaoSchema(BaseModel):
-    headline: str = Field(min_length=1, description="Headline de impacto com gancho de curiosidade ou benefício direto.")
+    headline: str = Field(
+        min_length=1, description="Headline de impacto com gancho de curiosidade ou benefício direto."
+    )
     ugc: str = Field(min_length=1, description="Roteiro de 30 segundos em primeira pessoa, estilo depoimento nativo.")
     stories: str = Field(min_length=1, description="Copy sequencial em 3 telas para Stories ou Reels, com CTA claro.")
 
