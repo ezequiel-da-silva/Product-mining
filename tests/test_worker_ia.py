@@ -86,6 +86,7 @@ def _dados_analise():
         "tipo_angulo": "demonstracao",
         "objecoes_quebradas": ["Caro"],
         "angulos_alternativos": [],
+        "termos_busca": ["serum facial"],
     }
 
 

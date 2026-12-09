@@ -37,6 +37,7 @@ app.conf.update(
         "tasks.qualification.revisar_fornecedores": {"queue": "qualification_queue"},
         "tasks.qualification.monitor_active_suppliers_task": {"queue": "qualification_queue"},
         "src.worker_ia.avaliar_amostra": {"queue": "ai_multimodal_queue"},
+        "tasks.qualification.consultar_trends": {"queue": "trends_queue"},
         "src.worker_ia.gerar_variacoes_copy": {"queue": "ai_multimodal_queue"},
     },
     beat_schedule={
@@ -88,6 +89,10 @@ app.conf.update(
             "task": "src.worker_ia.gerar_variacoes_copy",
             "schedule": crontab(minute="*/15"),
         },
+        "consultar-trends": {
+            "task": "tasks.qualification.consultar_trends",
+            "schedule": crontab(minute="*/15"),
+        },
     },
     worker_prefetch_multiplier=1,
     task_acks_late=True,
@@ -99,5 +104,6 @@ app.conf.update(
         Queue("ai_multimodal_queue"),
         Queue("ai_dead_letter"),
         Queue("lifecycle_queue"),
+        Queue("trends_queue"),
     ),
 )

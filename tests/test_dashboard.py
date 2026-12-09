@@ -335,6 +335,10 @@ def test_consultas_trazem_gancho_link_e_detalhe():
             "cogs_estimado",
             "cogs_moeda",
             "provas_sociais",
+            "termos_busca",
+            "trends_selo",
+            "trends_serie",
+            "trends_status",
         ):
             assert coluna in consulta
             assert coluna in COLUNAS_OFERTA

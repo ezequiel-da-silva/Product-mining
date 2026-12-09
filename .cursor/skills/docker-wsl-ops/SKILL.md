@@ -16,6 +16,7 @@ description: Sobe o Compose, aplica migração em volume existente, gira senha d
 - A partir da migração `009`, `pipeline_writer` perde `DELETE` em `ofertas`. Só `lifecycle_writer` (celery-beat) apaga linha.
 - `secrets/gemini/GEMINI_API_KEY` vale para `worker-ia` e `dashboard-ui`. `secrets/r2/` vale para qualificação e lifecycle. Arquivo ausente ou vazio mantém o `.env`. Não dê credencial a serviço que não a usa. Shopify só no `celery-beat`.
 - Postgres e Redis não são publicados no host. Dashboard `127.0.0.1:8501`, Flower `127.0.0.1:5555`.
+- `worker-trends` só consome `trends_queue`, sem segredo de Gemini, R2 ou Shopify. Trends não bloqueia a oferta.
 
 ## Mapa
 

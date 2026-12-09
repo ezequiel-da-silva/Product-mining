@@ -409,6 +409,7 @@ def persistir_resultado_ia(
                     preco_oferta_estimado = %(preco)s,
                     preco_moeda = %(moeda)s,
                     margem_estimada_pct = %(margem)s,
+                    termos_busca = %(termos)s::jsonb,
                     objecoes_quebradas = %(objecoes)s::jsonb,
                     angulos_alternativos = %(angulos)s::jsonb,
                     embedding_analise = %(embedding)s::vector,
@@ -440,6 +441,7 @@ def persistir_resultado_ia(
                     "preco": preco,
                     "moeda": moeda,
                     "margem": dados.get("margem_estimada_pct"),
+                    "termos": json.dumps(dados.get("termos_busca") or []),
                     "objecoes": json.dumps(dados.get("objecoes_quebradas", [])),
                     "angulos": "[]",
                     "embedding": embedding_str,
@@ -970,6 +972,7 @@ def _obter_prompt_final(ad_copy_texto: str) -> str:
         "3. Classifique o nicho com um nome do catálogo. Fora de Outros, deixe sub_nicho nulo.\n"
         "4. Preencha preço só com moeda BRL ou USD dita no vídeo ou na copy.\n"
         "5. A margem é estimativa de sourcing na China. Não preencha fornecedor, COGS nem review.\n"
+        "6. termos_busca: 1 ou 2 nomes curtos de produto para o Google Shopping, sem URL.\n"
         "--- COPY ORIGINAL INTERCEPTADA ---\n"
         f"{ad_copy_texto}\n"
         "----------------------------------\n"

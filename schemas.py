@@ -144,6 +144,14 @@ class AnaliseAnuncioSchema(BaseModel):
         ge=0,
         le=100,
     )
+    termos_busca: List[str] = Field(
+        min_length=1,
+        max_length=2,
+        description=(
+            "1 ou 2 nomes curtos de produto para o Google Shopping, em português. "
+            "Ex.: suporte monitor. Sem URL e sem marca inventada."
+        ),
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -171,6 +179,25 @@ class AnaliseAnuncioSchema(BaseModel):
             self.preco_moeda = None
             return self
         self.preco_moeda = moeda
+        return self
+
+    @model_validator(mode="after")
+    def normalizar_termos_busca(self) -> "AnaliseAnuncioSchema":
+        limpos: list[str] = []
+        for bruto in self.termos_busca:
+            texto = " ".join(str(bruto).split())
+            if (
+                not texto
+                or len(texto) < 2
+                or len(texto) > 40
+                or "://" in texto
+                or texto.casefold().startswith("www.")
+            ):
+                raise ValueError("termo de busca tem de 2 a 40 caracteres e não é URL")
+            limpos.append(texto)
+        if not 1 <= len(limpos) <= 2:
+            raise ValueError("termos_busca traz 1 ou 2 termos")
+        self.termos_busca = limpos
         return self
 
 

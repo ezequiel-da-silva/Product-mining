@@ -169,6 +169,39 @@ services:
     networks:
       - dados
       - borda
+  worker-trends:
+    build:
+      context: .
+      dockerfile: ./docker/worker.Dockerfile
+    container_name: spy_worker_trends
+    restart: unless-stopped
+    command: celery -A core.celery_app worker -Q trends_queue --concurrency=1 --loglevel=INFO
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,size=128m,mode=1777
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    environment:
+      - CELERY_INCLUDE=src.trends
+      - POSTGRES_URL=postgresql://pipeline_writer:${PIPELINE_DB_PASSWORD:?PIPELINE_DB_PASSWORD is required}@pgbouncer:6432/${POSTGRES_DB:-mineracao_fb}
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_started
+    networks:
+      - dados
+      - borda
   worker-ia:
     build:
       context: .

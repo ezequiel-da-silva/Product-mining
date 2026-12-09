@@ -92,6 +92,14 @@ CREATE TABLE IF NOT EXISTS ofertas (
     cogs_usd NUMERIC(10, 2) NULL,
     ciclo_recompra_dias INTEGER NOT NULL DEFAULT 0,
     pontos_resgate INTEGER NOT NULL DEFAULT 0,
+    termos_busca JSONB,
+    trends_termo TEXT,
+    trends_indice_12m NUMERIC,
+    trends_variacao_30d NUMERIC,
+    trends_serie JSONB,
+    trends_selo TEXT,
+    trends_status TEXT,
+    trends_consultado_em TIMESTAMPTZ,
     CONSTRAINT ofertas_status_qualificacao_check
         CHECK (status_qualificacao IN ('pendente', 'pendente_lp', 'processando_ia', 'concluido', 'descartado_local')),
     CONSTRAINT ofertas_score_check
@@ -128,7 +136,11 @@ CREATE TABLE IF NOT EXISTS ofertas (
     CONSTRAINT ofertas_fornecedor_score_check
         CHECK (fornecedor_score_confianca >= 0 AND fornecedor_score_confianca <= 100),
     CONSTRAINT ofertas_score_auditoria_ia_check
-        CHECK (score_auditoria_ia >= 0 AND score_auditoria_ia <= 10)
+        CHECK (score_auditoria_ia >= 0 AND score_auditoria_ia <= 10),
+    CONSTRAINT ofertas_trends_selo_check
+        CHECK (trends_selo IS NULL OR trends_selo IN ('em_alta', 'estavel', 'sazonal')),
+    CONSTRAINT ofertas_trends_status_check
+        CHECK (trends_status IS NULL OR trends_status IN ('consultado', 'trends_indisponivel'))
 );
 
 ALTER TABLE ofertas
@@ -667,5 +679,8 @@ INSERT INTO schema_migrations (versao) VALUES
     ('023_integracao_evento'),
     ('024_particoes_oferta_vetor'),
     ('025_escala_visao_e_eventos'),
-    ('026_viabilidade_funil')
+    ('026_viabilidade_funil'),
+    ('027_tipo_angulo'),
+    ('028_ponte_operacional'),
+    ('029_google_trends')
 ON CONFLICT (versao) DO NOTHING;

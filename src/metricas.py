@@ -8,7 +8,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 logger = logging.getLogger(__name__)
 
-FILAS = ("qualification_queue", "ai_multimodal_queue", "ai_dead_letter", "lifecycle_queue")
+FILAS = (
+    "qualification_queue",
+    "ai_multimodal_queue",
+    "ai_dead_letter",
+    "lifecycle_queue",
+    "trends_queue",
+)
 _texto = ""
 _trava = threading.Lock()
 

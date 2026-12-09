@@ -25,6 +25,7 @@ def test_analise_schema_sucesso():
         "preco_oferta_estimado": 199.90,
         "preco_moeda": "brl",
         "margem_estimada_pct": 50,
+        "termos_busca": ["suporte monitor"],
         "angulos_alternativos": [
             {
                 "titulo": "Praticidade",
@@ -48,7 +49,9 @@ def test_analise_schema_rejeita_nicho_livre():
         "gancho_3s": "Produto na mão.",
         "nicho": "Pet Shop",
         "gatilho_mental": "Urgência",
+        "tipo_angulo": "demonstracao",
         "objecoes_quebradas": [],
+        "termos_busca": ["suporte monitor"],
         "angulos_alternativos": [],
     }
     with pytest.raises(ValidationError):
@@ -63,6 +66,7 @@ def test_analise_schema_outros_exige_sub_nicho():
         "gatilho_mental": "Urgência",
         "tipo_angulo": "dor_problema",
         "objecoes_quebradas": [],
+        "termos_busca": ["suporte monitor"],
         "angulos_alternativos": [],
     }
     with pytest.raises(ValidationError):
@@ -90,9 +94,11 @@ def test_analise_schema_descarta_preco_ambiguo():
         "tipo_angulo": "comparativo",
         "objecoes_quebradas": [],
         "preco_oferta_estimado": 199.90,
+        "termos_busca": ["  suporte   monitor  "],
         "angulos_alternativos": [],
     }
     sem_moeda = AnaliseAnuncioSchema(**dados)
+    assert sem_moeda.termos_busca == ["suporte monitor"]
     assert sem_moeda.preco_oferta_estimado is None
     assert sem_moeda.preco_moeda is None
 
@@ -155,6 +161,7 @@ def test_analise_rejeita_arquétipo_desconhecido():
         "nicho": "Casa",
         "gatilho_mental": "Urgência",
         "tipo_angulo": "oferta",
+        "termos_busca": ["suporte monitor"],
         "objecoes_quebradas": [],
     }
     with pytest.raises(ValidationError):
@@ -166,12 +173,33 @@ def test_analise_schema_falha_campo_obrigatorio():
         AnaliseAnuncioSchema(**{"nicho": "Casa"})
 
 
+def test_termos_busca_rejeita_url_e_mais_de_dois():
+    base = {
+        "transcricao_video": "Teste",
+        "gancho_3s": "Gancho",
+        "nicho": "Casa",
+        "gatilho_mental": "Urgência",
+        "tipo_angulo": "demonstracao",
+        "objecoes_quebradas": [],
+    }
+    with pytest.raises(ValidationError):
+        AnaliseAnuncioSchema(**base, termos_busca=["https://loja.example/p"])
+    with pytest.raises(ValidationError):
+        AnaliseAnuncioSchema(**base, termos_busca=["um", "dois", "tres"])
+    with pytest.raises(ValidationError):
+        AnaliseAnuncioSchema(**base, termos_busca=[])
+    curto = AnaliseAnuncioSchema(**base, termos_busca=["ab"])
+    assert curto.termos_busca == ["ab"]
+
+
 def test_analise_schema_margem_invalida():
     dados_base = {
         "transcricao_video": "Teste",
         "gancho_3s": "Gancho",
         "nicho": "Casa",
         "gatilho_mental": "Escassez",
+        "tipo_angulo": "demonstracao",
+        "termos_busca": ["suporte monitor"],
         "objecoes_quebradas": [],
         "angulos_alternativos": [],
     }

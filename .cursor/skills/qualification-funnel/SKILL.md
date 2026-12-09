@@ -15,6 +15,7 @@ description: Qualifica oferta, herda criativo por pHash, lê funil (pixel e orde
 - Rascunho em `src/loja.py` só segue com `margem_liquida_brl` positiva. O gate não mora no prompt.
 - COGS e depoimento vêm da página pública do 1688 ou do AliExpress. `fornecedor_consultado_em` registra a consulta mesmo sem preço; nova tentativa exige limpar esse campo.
 - `ii`, `icms`, gateway e chargeback semeados são exemplo. `MARKUP_BRL` multiplica o preço do rascunho.
+- Trends é a fila `trends_queue`, não roda no producer e não bloqueia a oferta.
 
 ## Mapa
 

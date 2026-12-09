@@ -13,6 +13,7 @@ instruction: >
   margem_estimada_pct é uma estimativa de 0 a 100 para sourcing na China.
   tipo_angulo é dor_problema, demonstracao, prova_social_ugc ou comparativo.
   Não invente fornecedor, custo de fábrica nem depoimento de cliente.
+  termos_busca traz 1 ou 2 nomes curtos de produto para o Google Shopping, sem URL.
   Responda só o schema.
 angulo_instruction: >
   Você propõe um único ângulo de venda para um teste A/B.

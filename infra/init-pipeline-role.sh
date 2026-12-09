@@ -112,7 +112,15 @@ GRANT UPDATE (
     objecoes_belfort_json,
     cogs_usd,
     ciclo_recompra_dias,
-    pontos_resgate
+    pontos_resgate,
+    termos_busca,
+    trends_termo,
+    trends_indice_12m,
+    trends_variacao_30d,
+    trends_serie,
+    trends_selo,
+    trends_status,
+    trends_consultado_em
 ) ON TABLE ofertas TO pipeline_writer;
 
 DO $$

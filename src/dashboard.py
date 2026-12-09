@@ -61,7 +61,8 @@ COLUNAS_OFERTA = """
     paridade_vigencia, paridade_fonte, margem_liquida_brl, preco_bump,
     tem_order_bump, lifecycle_status, shopify_product_id, url_canonica_verificada,
     canonical_supplier_url, fornecedor_score_confianca, score_auditoria_ia,
-    motivo_bloqueio_url
+    motivo_bloqueio_url, termos_busca, trends_termo, trends_indice_12m,
+    trends_variacao_30d, trends_serie, trends_selo, trends_status
 """
 ROTULOS_OFERTAS = {
     "id": "Identificador",
@@ -977,11 +978,53 @@ def _corpo_dialogo(oferta: dict) -> None:
                 _link_loja(destino)
 
     _escrever_fornecedor(oferta)
+    _escrever_trends(oferta)
     render_shopify_export_controls(oferta, on_export=_solicitar_exportacao_shopify_ui)
 
     url = _url_http(oferta.get("url_destino"))
     if url:
         _link_loja(url)
+
+
+SELOS_TRENDS = {
+    "em_alta": "Em Alta",
+    "estavel": "Estável",
+    "sazonal": "Sazonal",
+}
+
+
+def resumo_trends(oferta: dict) -> str:
+    """Legenda do card. Não entra na decisão de exportar o rascunho."""
+    status = oferta.get("trends_status")
+    if not status:
+        return "Trends ainda não consultado"
+    if status == "trends_indisponivel":
+        return "Trends indisponível"
+    return SELOS_TRENDS.get(str(oferta.get("trends_selo") or ""), "")
+
+
+def _escrever_trends(oferta: dict) -> None:
+    with st.container(border=True):
+        st.markdown("**Google Trends**")
+        st.caption(resumo_trends(oferta))
+        if oferta.get("trends_status") != "consultado":
+            return
+        termo = oferta.get("trends_termo")
+        if termo:
+            st.caption(str(termo))
+        termos = _como_json(oferta.get("termos_busca"))
+        if isinstance(termos, list) and len(termos) > 1:
+            st.caption(f"Também: {termos[1]}")
+        variacao = oferta.get("trends_variacao_30d")
+        if variacao is not None:
+            st.caption(f"Variação 30 dias: {float(variacao):.0f}%")
+        serie = _como_json(oferta.get("trends_serie"))
+        if isinstance(serie, list):
+            pontos = [
+                float(item["indice"]) for item in serie if isinstance(item, dict) and item.get("indice") is not None
+            ]
+            if pontos:
+                st.line_chart({"indice": pontos})
 
 
 def render_shopify_export_controls(oferta: dict, *, on_export) -> None:

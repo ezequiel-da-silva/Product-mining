@@ -30,6 +30,8 @@ Oferta com vídeo novo segue para `processar_anuncio_multimodal` no Gemini 3.8 F
 
 A canônica estrelada recebe três peças em `variacao_copy`: headline, gancho de UGC e texto de stories. A chamada usa `thinking_budget` 0. Nada é publicado no gerenciador de anúncios.
 
+O Google Trends fica fora do modelo. A fila `trends_queue` consulta o primeiro `termos_busca` só na canônica com preço e fornecedor; falha grava `trends_indisponivel` e a oferta segue.
+
 ## 5. Observabilidade e backup
 
 Cada resultado de `avaliar_destino` entra em `egress:janela`. Com pelo menos 20 amostras e mais de 30% de bloqueio em cinco minutos, `egress:pausa` impede nova abertura por 15 minutos. A pausa não troca de proxy nem contorna o desafio. O alerta usa o webhook que já existe.

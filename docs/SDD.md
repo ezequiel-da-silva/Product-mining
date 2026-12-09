@@ -39,6 +39,7 @@ O sistema recolhe anúncios da Biblioteca do Facebook, qualifica a oferta, lê o
 - `ai_multimodal_queue`: análise do vídeo e ângulo de teste.
 - `ai_dead_letter`: falha definitiva já paga. Não entra no worker padrão.
 - `lifecycle_queue`: expiração noturna.
+- `trends_queue`: Google Trends da canônica, depois de preço e fornecedor. Não bloqueia a oferta.
 
 ## Moeda e margem
 
@@ -46,7 +47,7 @@ O preço falado e o preço da página usam BRL ou USD. O COGS do 1688 é CNY e o
 
 ## Estado
 
-As migrações vão de `001` a `028`. O mapa do que entrou e do que continua de fora está em `docs/FRONTEIRAS.md`.
+As migrações vão de `001` a `029`. O mapa do que entrou e do que continua de fora está em `docs/FRONTEIRAS.md`.
 
 - O producer usa uma única aba CDP em `host.docker.internal`, na Biblioteca de Anúncios ou em `CDP_TARGET_URL`. O aquecimento do navegador continua manual.
 - A página de destino sai por `curl_cffi` com `impersonate` de Chrome quando `EGRESS_PROXIES` está definido. O resolve é `HOST:PORT:IP`. Sem proxy, o socket continua no IP já validado.
