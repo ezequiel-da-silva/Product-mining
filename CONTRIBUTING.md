@@ -24,3 +24,7 @@ Mudança em `AnaliseAnuncioSchema` ou `GeracaoAnguloSchema` atualiza junto o pro
 2. Garanta que o seu código passa nos hooks de pre-commit (`pre-commit run --all-files`).
 3. Faça push da sua branch e abra o Pull Request.
 4. O CI irá correr testes de segurança (Trivy/Bandit). Apenas PRs com sucesso serão aprovados.
+
+## Orientação de agentes
+
+O roteador do agente de código é `AGENTS.md`. O procedimento de cada domínio está em `.cursor/skills/`. `prompts/` continua sendo o contrato do Gemini.
