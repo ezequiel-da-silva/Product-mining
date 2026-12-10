@@ -15,6 +15,7 @@ description: Mantém o contrato Gemini de extração e ângulo, o cache de embed
 - `nicho_canonico` encaixa sinônimo já pago no catálogo. Sem match, grava `Outros` e o texto original em `sub_nicho`. O worker não chama o modelo de novo para corrigir nicho.
 - Preço só com moeda BRL ou USD dita no vídeo ou na copy. `margem_estimada_pct` é estimativa de sourcing, não COGS medido.
 - `termos_busca` traz 1 ou 2 nomes curtos para o Google Shopping, sem URL. O Trends não roda no Gemini.
+- `nivel_risco` e `alertas_risco` (CDC/reguladores/Meta) só com evidência concreta; o validador recalcula o nível.
 - Se o Jinja não estiver no disco, o worker usa o roteiro embutido em `_obter_prompt_final`. Mantenha os dois alinhados.
 - Embedding 768d (`gemini-embedding-2`) reutiliza o vetor quando o hash do texto já existe. Isso não é context cache.
 - Resposta que não valida o schema não volta para a fila multimodal. O payload pago vai para `ai_dead_letter` e só sai por `reprocessar_falha_definitiva` (`src/reprocesso_ia.py`).

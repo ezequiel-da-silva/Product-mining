@@ -410,6 +410,8 @@ def persistir_resultado_ia(
                     preco_moeda = %(moeda)s,
                     margem_estimada_pct = %(margem)s,
                     termos_busca = %(termos)s::jsonb,
+                    nivel_risco = %(nivel_risco)s,
+                    alertas_risco = %(alertas_risco)s::jsonb,
                     objecoes_quebradas = %(objecoes)s::jsonb,
                     angulos_alternativos = %(angulos)s::jsonb,
                     embedding_analise = %(embedding)s::vector,
@@ -442,6 +444,13 @@ def persistir_resultado_ia(
                     "moeda": moeda,
                     "margem": dados.get("margem_estimada_pct"),
                     "termos": json.dumps(dados.get("termos_busca") or []),
+                    "nivel_risco": dados.get("nivel_risco") or "baixo",
+                    "alertas_risco": json.dumps(
+                        [
+                            item.model_dump() if hasattr(item, "model_dump") else item
+                            for item in (dados.get("alertas_risco") or [])
+                        ]
+                    ),
                     "objecoes": json.dumps(dados.get("objecoes_quebradas", [])),
                     "angulos": "[]",
                     "embedding": embedding_str,
@@ -973,6 +982,9 @@ def _obter_prompt_final(ad_copy_texto: str) -> str:
         "4. Preencha preço só com moeda BRL ou USD dita no vídeo ou na copy.\n"
         "5. A margem é estimativa de sourcing na China. Não preencha fornecedor, COGS nem review.\n"
         "6. termos_busca: 1 ou 2 nomes curtos de produto para o Google Shopping, sem URL.\n"
+        "7. Risco CDC/reguladores/Meta: nivel_risco e alertas_risco só com evidência concreta. "
+        "Tipos: regulatorio, garantia_sem_lastro, alegacao_saude, atributo_pessoal, marca_copia. "
+        "Sem risco, alertas_risco [] e nivel_risco baixo.\n"
         "--- COPY ORIGINAL INTERCEPTADA ---\n"
         f"{ad_copy_texto}\n"
         "----------------------------------\n"

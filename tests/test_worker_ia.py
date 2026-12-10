@@ -87,6 +87,8 @@ def _dados_analise():
         "objecoes_quebradas": ["Caro"],
         "angulos_alternativos": [],
         "termos_busca": ["serum facial"],
+        "nivel_risco": "baixo",
+        "alertas_risco": [],
     }
 
 

@@ -10,6 +10,7 @@ from schemas import (
     AnaliseAnuncioSchema,
     GeracaoAnguloSchema,
     nicho_canonico,
+    nivel_risco_de,
     schema_geracao_angulo,
 )
 
@@ -41,6 +42,8 @@ def test_analise_schema_sucesso():
     assert esquema.preco_oferta_estimado == 199.90
     assert esquema.preco_moeda == "BRL"
     assert esquema.tipo_angulo == "demonstracao"
+    assert esquema.nivel_risco == "baixo"
+    assert esquema.alertas_risco == []
 
 
 def test_analise_schema_rejeita_nicho_livre():
@@ -190,6 +193,68 @@ def test_termos_busca_rejeita_url_e_mais_de_dois():
         AnaliseAnuncioSchema(**base, termos_busca=[])
     curto = AnaliseAnuncioSchema(**base, termos_busca=["ab"])
     assert curto.termos_busca == ["ab"]
+
+
+def _base_analise(**extra):
+    dados = {
+        "transcricao_video": "Teste",
+        "gancho_3s": "Gancho",
+        "nicho": "Casa",
+        "gatilho_mental": "Urgência",
+        "tipo_angulo": "demonstracao",
+        "objecoes_quebradas": [],
+        "termos_busca": ["suporte monitor"],
+    }
+    dados.update(extra)
+    return dados
+
+
+def test_risco_recalcula_nivel_a_partir_dos_alertas():
+    vazio = AnaliseAnuncioSchema(**_base_analise(nivel_risco="alto", alertas_risco=[]))
+    assert vazio.nivel_risco == "baixo"
+    medio = AnaliseAnuncioSchema(
+        **_base_analise(
+            nivel_risco="baixo",
+            alertas_risco=[{"tipo": "garantia_sem_lastro", "trecho_ou_motivo": "Promete garantia vitalícia"}],
+        )
+    )
+    assert medio.nivel_risco == "medio"
+    alto = AnaliseAnuncioSchema(
+        **_base_analise(
+            nivel_risco="baixo",
+            alertas_risco=[
+                {"tipo": "regulatorio", "trecho_ou_motivo": "Carregador veicular exige Inmetro"},
+                {"tipo": "garantia_sem_lastro", "trecho_ou_motivo": "Indestrutível"},
+            ],
+        )
+    )
+    assert alto.nivel_risco == "alto"
+    assert nivel_risco_de(alto.alertas_risco) == "alto"
+
+
+def test_risco_rejeita_tipo_e_trecho_invalidos():
+    with pytest.raises(ValidationError):
+        AnaliseAnuncioSchema(
+            **_base_analise(alertas_risco=[{"tipo": "outro", "trecho_ou_motivo": "motivo"}])
+        )
+    with pytest.raises(ValidationError):
+        AnaliseAnuncioSchema(
+            **_base_analise(
+                alertas_risco=[
+                    {
+                        "tipo": "alegacao_saude",
+                        "trecho_ou_motivo": "um dois tres quatro cinco seis sete oito nove dez onze doze treze",
+                    }
+                ]
+            )
+        )
+    marca = AnaliseAnuncioSchema(
+        **_base_analise(
+            alertas_risco=[{"tipo": "marca_copia", "trecho_ou_motivo": "  Emblema BMW  na  capa  "}]
+        )
+    )
+    assert marca.nivel_risco == "alto"
+    assert marca.alertas_risco[0].trecho_ou_motivo == "Emblema BMW na capa"
 
 
 def test_analise_schema_margem_invalida():

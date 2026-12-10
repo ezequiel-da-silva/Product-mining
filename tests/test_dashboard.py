@@ -15,6 +15,9 @@ from src.dashboard import (
     DIMENSAO_EMBEDDING,
     ESTIMATIVA_SOURCING,
     FILTRO_NOTA,
+    FILTRO_RISCO_OCULTAR_ALTO,
+    FILTRO_RISCO_SO_ALTO,
+    FILTRO_RISCO_TODOS,
     FILTRO_TODOS,
     GANCHO_LIMITE,
     LARGURA_VIDEO,
@@ -58,12 +61,15 @@ from src.dashboard import (
     checkout_detectado,
     consultar_ofertas_por_similaridade,
     consultar_ofertas_recentes,
+    export_shopify_liberado,
     formatar_data_card,
     formatar_preco_br,
     gancho_curto,
     gerar_embedding_busca,
     html_regiao_viva,
+    listar_alertas_risco,
     listar_nichos_concluidos,
+    resumo_risco,
     rotulo_acessivel_detalhes,
     rotulo_cogs,
     rotulo_margem,
@@ -287,6 +293,7 @@ def test_paginacao_recente_usa_cursor_sem_offset():
     assert "(data_ultima_captura, id) < (%s, %s)" in consulta
     assert "triagem.estado = 'descartada'" in consulta
     assert "ofertas.oferta_canonica_id IS NULL" in consulta
+    assert "nivel_risco IS DISTINCT FROM 'alto'" in consulta
     assert "OFFSET" not in consulta
     assert parametros == (instante, 50, PAGE_SIZE + 1)
 
@@ -303,6 +310,7 @@ def test_busca_vetorial_e_cursor_sao_parametrizados():
     consulta, parametros = cursor_db.execute.call_args.args
     assert "triagem.estado = 'descartada'" in consulta
     assert "ofertas.oferta_canonica_id IS NULL" in consulta
+    assert "nivel_risco IS DISTINCT FROM 'alto'" in consulta
     assert consulta.count("%s::vector") == 3
     assert "JOIN oferta_vetor AS vetor" in consulta
     assert "vetor.embedding <=>" in consulta
@@ -339,6 +347,8 @@ def test_consultas_trazem_gancho_link_e_detalhe():
             "trends_selo",
             "trends_serie",
             "trends_status",
+            "nivel_risco",
+            "alertas_risco",
         ):
             assert coluna in consulta
             assert coluna in COLUNAS_OFERTA
@@ -428,7 +438,7 @@ def test_similaridade_e_reset_da_paginacao(monkeypatch):
 def test_filtro_de_nota_parametriza_o_score():
     conexao, cursor_db = _conexao_com_linhas([])
 
-    consultar_ofertas_recentes(conexao, filtro=FILTRO_NOTA)
+    consultar_ofertas_recentes(conexao, filtro=FILTRO_NOTA, filtro_risco=FILTRO_RISCO_TODOS)
 
     consulta, parametros = cursor_db.execute.call_args.args
     assert "score >= %s" in consulta
@@ -443,7 +453,9 @@ def test_filtro_de_nicho_nao_interpola_o_valor():
     instante = datetime(2026, 10, 27, tzinfo=timezone.utc)
     conexao, cursor_db = _conexao_com_linhas([])
 
-    consultar_ofertas_recentes(conexao, (instante, 9), filtro=nicho)
+    consultar_ofertas_recentes(
+        conexao, (instante, 9), filtro=nicho, filtro_risco=FILTRO_RISCO_TODOS
+    )
 
     consulta, parametros = cursor_db.execute.call_args.args
     assert "nicho = %s" in consulta
@@ -455,7 +467,9 @@ def test_busca_com_filtro_de_nota_preserva_o_cursor_vetorial():
     vetor = [0.1] * DIMENSAO_EMBEDDING
     conexao, cursor_db = _conexao_com_linhas([])
 
-    consultar_ofertas_por_similaridade(conexao, vetor, (0.25, 50), filtro=FILTRO_NOTA)
+    consultar_ofertas_por_similaridade(
+        conexao, vetor, (0.25, 50), filtro=FILTRO_NOTA, filtro_risco=FILTRO_RISCO_TODOS
+    )
 
     consulta, parametros = cursor_db.execute.call_args.args
     assert "score >= %s" in consulta
@@ -463,6 +477,37 @@ def test_busca_com_filtro_de_nota_preserva_o_cursor_vetorial():
     assert parametros[4] == NOTA_MINIMA
     assert parametros[0] == parametros[1] == parametros[5]
     assert parametros[2:] == (0.25, 50, NOTA_MINIMA, parametros[0], PAGE_SIZE + 1)
+
+
+def test_filtro_risco_default_oculta_alto_e_so_alto_filtra():
+    conexao, cursor_db = _conexao_com_linhas([])
+    consultar_ofertas_recentes(conexao, filtro_risco=FILTRO_RISCO_OCULTAR_ALTO)
+    consulta = cursor_db.execute.call_args.args[0]
+    assert "nivel_risco IS DISTINCT FROM 'alto'" in consulta
+    consultar_ofertas_recentes(conexao, filtro_risco=FILTRO_RISCO_SO_ALTO)
+    consulta_alto = cursor_db.execute.call_args.args[0]
+    assert "nivel_risco = 'alto'" in consulta_alto
+    consultar_ofertas_recentes(conexao, filtro_risco=FILTRO_RISCO_TODOS)
+    consulta_todos = cursor_db.execute.call_args.args[0]
+    assert "nivel_risco IS DISTINCT FROM 'alto'" not in consulta_todos
+    assert "nivel_risco = 'alto'" not in consulta_todos
+
+
+def test_export_shopify_exige_ciente_quando_risco_alto():
+    base = {
+        "url_canonica_verificada": True,
+        "score_auditoria_ia": 9.0,
+        "shopify_product_id": None,
+        "nivel_risco": "alto",
+        "alertas_risco": [{"tipo": "regulatorio", "trecho_ou_motivo": "Exige Inmetro"}],
+    }
+    assert export_shopify_liberado(base, ciente_risco_alto=False) is False
+    assert export_shopify_liberado(base, ciente_risco_alto=True) is True
+    medio = {**base, "nivel_risco": "medio"}
+    assert export_shopify_liberado(medio, ciente_risco_alto=False) is True
+    assert resumo_risco({}) == "Risco ainda sem avaliação"
+    assert resumo_risco(base) == "Risco alto"
+    assert listar_alertas_risco(base) == ["regulatorio: Exige Inmetro"]
 
 
 def test_gancho_curto_trunca_texto_longo():

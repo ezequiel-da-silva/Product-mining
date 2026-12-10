@@ -21,6 +21,7 @@ Regras que a skill e o validador aplicam:
 - Preço só é gravado com moeda BRL ou USD dita no vídeo ou na copy. Sem essa moeda, preço e moeda ficam nulos.
 - `margem_estimada_pct` é estimativa de 0 a 100 para sourcing na China. Não é o COGS medido.
 - `termos_busca` traz 1 ou 2 nomes curtos de produto para o Google Shopping, sem URL. O Trends não roda neste modelo.
+- `nivel_risco` e `alertas_risco` avaliam CDC, órgãos reguladores e Meta Ads só com evidência concreta. Tipos: `regulatorio`, `garantia_sem_lastro`, `alegacao_saude`, `atributo_pessoal`, `marca_copia`. Sem risco, a lista fica vazia e o nível é `baixo`. O validador recalcula o nível a partir dos alertas.
 - A skill não inventa fornecedor, custo de fábrica nem depoimento. Esses campos vêm da busca reversa por imagem.
 
 A copy entra no template já cortada em 2.000 caracteres. Se o arquivo Jinja não estiver no disco, o worker usa o mesmo roteiro embutido em `_obter_prompt_final`.

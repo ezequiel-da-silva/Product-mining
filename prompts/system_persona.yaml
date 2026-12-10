@@ -14,6 +14,9 @@ instruction: >
   tipo_angulo é dor_problema, demonstracao, prova_social_ugc ou comparativo.
   Não invente fornecedor, custo de fábrica nem depoimento de cliente.
   termos_busca traz 1 ou 2 nomes curtos de produto para o Google Shopping, sem URL.
+  Avalie risco CDC/reguladores/Meta só com evidência concreta: nivel_risco e alertas_risco.
+  Tipos de alerta: regulatorio, garantia_sem_lastro, alegacao_saude, atributo_pessoal, marca_copia.
+  Sem risco concreto, alertas_risco fica vazio e nivel_risco é baixo. Não invente risco genérico.
   Responda só o schema.
 angulo_instruction: >
   Você propõe um único ângulo de venda para um teste A/B.

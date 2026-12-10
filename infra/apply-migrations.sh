@@ -58,7 +58,8 @@ for file in \
   infra/migrations/026_viabilidade_funil.sql \
   infra/migrations/027_tipo_angulo.sql \
   infra/migrations/028_ponte_operacional.sql \
-  infra/migrations/029_google_trends.sql
+  infra/migrations/029_google_trends.sql \
+  infra/migrations/030_risco_cdc_meta.sql
 do
   versao=$(basename "$file" .sql)
   applied=$(

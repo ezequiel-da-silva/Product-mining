@@ -120,7 +120,9 @@ GRANT UPDATE (
     trends_serie,
     trends_selo,
     trends_status,
-    trends_consultado_em
+    trends_consultado_em,
+    nivel_risco,
+    alertas_risco
 ) ON TABLE ofertas TO pipeline_writer;
 
 DO $$

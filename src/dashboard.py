@@ -40,6 +40,10 @@ ROTULO_TESTANDO = "Testando"
 ESTADOS_TRIAGEM = ("estrelada", "descartada", "testando")
 FILTRO_TODOS = "Todos"
 FILTRO_NOTA = "Nota de 75 ou mais"
+FILTRO_RISCO_OCULTAR_ALTO = "Ocultar risco alto"
+FILTRO_RISCO_TODOS = "Todos os riscos"
+FILTRO_RISCO_SO_ALTO = "Só risco alto"
+OPCOES_FILTRO_RISCO = (FILTRO_RISCO_OCULTAR_ALTO, FILTRO_RISCO_TODOS, FILTRO_RISCO_SO_ALTO)
 NOTA_MINIMA = NOTA_MINIMA_PAINEL
 BOTAO_DETALHES = "Ver detalhes"
 ESTIMATIVA_SOURCING = "Estimativa Sourcing (China)"
@@ -62,7 +66,8 @@ COLUNAS_OFERTA = """
     tem_order_bump, lifecycle_status, shopify_product_id, url_canonica_verificada,
     canonical_supplier_url, fornecedor_score_confianca, score_auditoria_ia,
     motivo_bloqueio_url, termos_busca, trends_termo, trends_indice_12m,
-    trends_variacao_30d, trends_serie, trends_selo, trends_status
+    trends_variacao_30d, trends_serie, trends_selo, trends_status,
+    nivel_risco, alertas_risco
 """
 ROTULOS_OFERTAS = {
     "id": "Identificador",
@@ -243,10 +248,26 @@ def _clausula_filtro(filtro: str | None) -> tuple[str, tuple]:
     return "nicho = %s", (filtro,)
 
 
-def _sql_com_filtro(consulta: str, clausula: str, ocultar_descartadas: bool = True) -> str:
+def _clausula_risco(filtro_risco: str | None) -> tuple[str, tuple]:
+    """Default oculta alto para manter a fila limpa."""
+    if not filtro_risco or filtro_risco == FILTRO_RISCO_OCULTAR_ALTO:
+        return "nivel_risco IS DISTINCT FROM 'alto'", ()
+    if filtro_risco == FILTRO_RISCO_SO_ALTO:
+        return "nivel_risco = 'alto'", ()
+    return "", ()
+
+
+def _sql_com_filtro(
+    consulta: str,
+    clausula: str,
+    ocultar_descartadas: bool = True,
+    clausula_risco: str = "",
+) -> str:
     partes = ["ofertas.oferta_canonica_id IS NULL"]
     if clausula:
         partes.append(clausula)
+    if clausula_risco:
+        partes.append(clausula_risco)
     if ocultar_descartadas:
         partes.append(
             "NOT EXISTS (SELECT 1 FROM triagem_oferta AS triagem "
@@ -266,13 +287,15 @@ def consultar_ofertas_recentes(
     cursor: tuple[object, int] | None = None,
     filtro: str | None = None,
     ocultar_descartadas: bool = True,
+    filtro_risco: str | None = None,
 ) -> tuple[list[dict], bool]:
     clausula, extra = _clausula_filtro(filtro)
+    risco, _ = _clausula_risco(filtro_risco)
     if cursor is None:
-        consulta = _sql_com_filtro(OFERTAS_RECENTES_SQL, clausula, ocultar_descartadas)
+        consulta = _sql_com_filtro(OFERTAS_RECENTES_SQL, clausula, ocultar_descartadas, risco)
         parametros = (*extra, PAGE_SIZE + 1)
     else:
-        consulta = _sql_com_filtro(OFERTAS_RECENTES_CURSOR_SQL, clausula, ocultar_descartadas)
+        consulta = _sql_com_filtro(OFERTAS_RECENTES_CURSOR_SQL, clausula, ocultar_descartadas, risco)
         parametros = (cursor[0], cursor[1], *extra, PAGE_SIZE + 1)
     with conn.cursor() as cur:
         cur.execute(consulta, parametros)
@@ -285,14 +308,16 @@ def consultar_ofertas_por_similaridade(
     cursor: tuple[float, int] | None = None,
     filtro: str | None = None,
     ocultar_descartadas: bool = True,
+    filtro_risco: str | None = None,
 ) -> tuple[list[dict], bool]:
     clausula, extra = _clausula_filtro(filtro)
+    risco, _ = _clausula_risco(filtro_risco)
     vetor_pg = _vetor_para_pg(vetor)
     if cursor is None:
-        consulta = _sql_com_filtro(OFERTAS_BUSCA_SQL, clausula, ocultar_descartadas)
+        consulta = _sql_com_filtro(OFERTAS_BUSCA_SQL, clausula, ocultar_descartadas, risco)
         parametros = (vetor_pg, *extra, vetor_pg, PAGE_SIZE + 1)
     else:
-        consulta = _sql_com_filtro(OFERTAS_BUSCA_CURSOR_SQL, clausula, ocultar_descartadas)
+        consulta = _sql_com_filtro(OFERTAS_BUSCA_CURSOR_SQL, clausula, ocultar_descartadas, risco)
         parametros = (vetor_pg, vetor_pg, cursor[0], cursor[1], *extra, vetor_pg, PAGE_SIZE + 1)
     with conn.cursor() as cur:
         cur.execute(consulta, parametros)
@@ -979,6 +1004,7 @@ def _corpo_dialogo(oferta: dict) -> None:
 
     _escrever_fornecedor(oferta)
     _escrever_trends(oferta)
+    _escrever_risco(oferta)
     render_shopify_export_controls(oferta, on_export=_solicitar_exportacao_shopify_ui)
 
     url = _url_http(oferta.get("url_destino"))
@@ -1027,12 +1053,72 @@ def _escrever_trends(oferta: dict) -> None:
                 st.line_chart({"indice": pontos})
 
 
+ROTULOS_NIVEL_RISCO = {
+    "baixo": "Risco baixo",
+    "medio": "Risco médio — reescreva a copy antes de publicar",
+    "alto": "Risco alto",
+}
+
+
+def resumo_risco(oferta: dict) -> str:
+    nivel = oferta.get("nivel_risco")
+    if not nivel:
+        return "Risco ainda sem avaliação"
+    return ROTULOS_NIVEL_RISCO.get(str(nivel), "Risco ainda sem avaliação")
+
+
+def listar_alertas_risco(oferta: dict) -> list[str]:
+    alertas = _como_json(oferta.get("alertas_risco"))
+    if not isinstance(alertas, list):
+        return []
+    linhas: list[str] = []
+    for item in alertas:
+        if not isinstance(item, dict):
+            continue
+        tipo = str(item.get("tipo") or "").strip()
+        trecho = str(item.get("trecho_ou_motivo") or "").strip()
+        if tipo and trecho:
+            linhas.append(f"{tipo}: {trecho}")
+        elif tipo:
+            linhas.append(tipo)
+    return linhas
+
+
+def export_shopify_liberado(oferta: dict, *, ciente_risco_alto: bool = False) -> bool:
+    """Gates da Fase 1 mais o desbloqueio manual de risco alto no painel."""
+    if oferta.get("shopify_product_id"):
+        return False
+    if not oferta.get("url_canonica_verificada"):
+        return False
+    if float(oferta.get("score_auditoria_ia") or 0) < 8.0:
+        return False
+    if oferta.get("nivel_risco") == "alto" and not ciente_risco_alto:
+        return False
+    return True
+
+
+def _escrever_risco(oferta: dict) -> None:
+    nivel = oferta.get("nivel_risco")
+    with st.container(border=True):
+        st.markdown("**Risco CDC / Meta**")
+        st.caption(resumo_risco(oferta))
+        for linha in listar_alertas_risco(oferta):
+            if nivel == "alto":
+                st.error(linha)
+            elif nivel == "medio":
+                st.warning(linha)
+            else:
+                st.caption(linha)
+
+
 def render_shopify_export_controls(oferta: dict, *, on_export) -> None:
     """Badges de validação da Fase 1 e botão idempotente de exportação para Shopify via integracao_evento."""
     url_ok = bool(oferta.get("url_canonica_verificada"))
     score_forn = float(oferta.get("fornecedor_score_confianca") or 0)
     score_ia = float(oferta.get("score_auditoria_ia") or 0)
     ja_exportada = bool(oferta.get("shopify_product_id"))
+    risco_alto = oferta.get("nivel_risco") == "alto"
+    oferta_id = oferta.get("id")
 
     with st.container(border=True):
         c1, c2, c3 = st.columns(3)
@@ -1047,9 +1133,15 @@ def render_shopify_export_controls(oferta: dict, *, on_export) -> None:
         if motivo_bloqueio:
             st.caption(f"Bloqueio: {motivo_bloqueio}")
 
-        pode_exportar = url_ok and score_ia >= 8.0 and not ja_exportada
+        ciente = False
+        if risco_alto and not ja_exportada:
+            ciente = st.checkbox(
+                "Ciente do risco alto, liberar rascunho",
+                key=f"ciente-risco-{oferta_id}",
+            )
+        pode_exportar = export_shopify_liberado(oferta, ciente_risco_alto=ciente)
         rotulo = "Já exportado para Shopify" if ja_exportada else "Exportar para Shopify"
-        if st.button(rotulo, key=f"export-shopify-{oferta.get('id')}", disabled=not pode_exportar):
+        if st.button(rotulo, key=f"export-shopify-{oferta_id}", disabled=not pode_exportar):
             on_export(oferta)
             st.success("Exportação para rascunho Shopify enfileirada.")
             st.rerun()
@@ -1140,7 +1232,31 @@ def _sincronizar_filtro(opcoes: list[str]) -> str:
     return filtro
 
 
-def _carregar_proxima_pagina(conn, filtro: str | None, ocultar_descartadas: bool = True) -> None:
+def _sincronizar_filtro_risco() -> str:
+    if "filtro_risco" not in st.session_state or st.session_state["filtro_risco"] not in OPCOES_FILTRO_RISCO:
+        st.session_state["filtro_risco"] = FILTRO_RISCO_OCULTAR_ALTO
+    filtro = st.pills(
+        "Risco",
+        list(OPCOES_FILTRO_RISCO),
+        selection_mode="single",
+        key="filtro_risco",
+        format_func=texto_literal,
+    )
+    if not filtro:
+        filtro = FILTRO_RISCO_OCULTAR_ALTO
+    if st.session_state.get("ofertas_filtro_risco_visto") != filtro:
+        if "ofertas_filtro_risco_visto" in st.session_state:
+            _zerar_paginacao()
+        st.session_state["ofertas_filtro_risco_visto"] = filtro
+    return filtro
+
+
+def _carregar_proxima_pagina(
+    conn,
+    filtro: str | None,
+    ocultar_descartadas: bool = True,
+    filtro_risco: str | None = None,
+) -> None:
     modo = st.session_state["ofertas_modo"]
     cursor = st.session_state["ofertas_cursor"]
     if modo == "busca":
@@ -1150,9 +1266,12 @@ def _carregar_proxima_pagina(conn, filtro: str | None, ocultar_descartadas: bool
             cursor,
             filtro,
             ocultar_descartadas,
+            filtro_risco,
         )
     else:
-        ofertas, tem_mais = consultar_ofertas_recentes(conn, cursor, filtro, ocultar_descartadas)
+        ofertas, tem_mais = consultar_ofertas_recentes(
+            conn, cursor, filtro, ocultar_descartadas, filtro_risco
+        )
 
     _enriquecer_grupos(conn, ofertas)
     st.session_state["ofertas_resultados"].extend(ofertas)
@@ -1642,10 +1761,11 @@ def _painel_ofertas(conn) -> None:
 
     opcoes = _opcoes_filtro(listar_nichos_concluidos(conn))
     filtro = _sincronizar_filtro(opcoes)
+    filtro_risco = _sincronizar_filtro_risco()
     filtro_consulta = None if filtro == FILTRO_TODOS else filtro
     ocultar_descartadas = not mostrar_descartadas
     if not st.session_state["ofertas_inicializadas"]:
-        _carregar_proxima_pagina(conn, filtro_consulta, ocultar_descartadas)
+        _carregar_proxima_pagina(conn, filtro_consulta, ocultar_descartadas, filtro_risco)
 
     _painel_exportacao(conn)
     ofertas = st.session_state["ofertas_resultados"]
@@ -1678,7 +1798,7 @@ def _painel_ofertas(conn) -> None:
         _definir_triagem(conn, int(escolhida["id"]), escolhida["estado"])
         st.rerun()
     if st.session_state["ofertas_tem_mais"] and st.button("Carregar mais"):
-        _carregar_proxima_pagina(conn, filtro_consulta, ocultar_descartadas)
+        _carregar_proxima_pagina(conn, filtro_consulta, ocultar_descartadas, filtro_risco)
         st.rerun()
 
 

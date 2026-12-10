@@ -89,6 +89,8 @@ def test_sdd_yaml_e_colunas_do_contrato():
         "preco_moeda",
         "margem_estimada_pct",
         "termos_busca",
+        "nivel_risco",
+        "alertas_risco",
     ):
         assert coluna in AnaliseAnuncioSchema.model_fields
         assert coluna in contrato
@@ -103,4 +105,4 @@ def test_fronteiras_separa_o_que_fica_de_fora():
     assert "026" in texto
     sdd = (RAIZ / "docs/SDD.md").read_text(encoding="utf-8")
     assert "docs/FRONTEIRAS.md" in sdd
-    assert "001" in sdd and "029" in sdd
+    assert "001" in sdd and "030" in sdd

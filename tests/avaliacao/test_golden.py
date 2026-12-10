@@ -21,6 +21,8 @@ def _analise(**extra) -> dict:
         "preco_moeda": "BRL",
         "margem_estimada_pct": 55,
         "termos_busca": ["racao caes"],
+        "nivel_risco": "baixo",
+        "alertas_risco": [],
     }
     dados.update(extra)
     return dados

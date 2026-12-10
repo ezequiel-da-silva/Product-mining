@@ -29,6 +29,20 @@ TipoAngulo = Literal[
 ]
 TIPOS_ANGULO: tuple[str, ...] = get_args(TipoAngulo)
 
+NivelRisco = Literal["baixo", "medio", "alto"]
+NIVEIS_RISCO: tuple[str, ...] = get_args(NivelRisco)
+
+TipoAlertaRisco = Literal[
+    "regulatorio",
+    "garantia_sem_lastro",
+    "alegacao_saude",
+    "atributo_pessoal",
+    "marca_copia",
+]
+TIPOS_ALERTA_RISCO: tuple[str, ...] = get_args(TipoAlertaRisco)
+_ALERTAS_COPY = frozenset({"garantia_sem_lastro", "alegacao_saude", "atributo_pessoal"})
+_ALERTAS_ALTOS = frozenset({"regulatorio", "marca_copia"})
+
 
 def _chave_nicho(valor: str) -> str:
     decomposicao = unicodedata.normalize("NFKD", valor.strip().casefold())
@@ -93,6 +107,45 @@ class GeracaoAnguloSchema(BaseModel):
     )
 
 
+class AlertaRisco(BaseModel):
+    tipo: TipoAlertaRisco = Field(
+        description=(
+            "Só estes tipos: regulatorio (Inmetro/Anatel/Anvisa/Contran), "
+            "garantia_sem_lastro (promessa absoluta CDC), alegacao_saude, "
+            "atributo_pessoal (Meta), marca_copia."
+        )
+    )
+    trecho_ou_motivo: str = Field(
+        description="No máximo 12 palavras: trecho exato ou motivo objetivo do risco.",
+    )
+
+    @model_validator(mode="after")
+    def normalizar_trecho(self) -> "AlertaRisco":
+        texto = " ".join(str(self.trecho_ou_motivo).split())
+        palavras = texto.split()
+        if not texto or len(palavras) > 12:
+            raise ValueError("trecho_ou_motivo tem de 1 a 12 palavras")
+        self.trecho_ou_motivo = texto
+        return self
+
+
+def nivel_risco_de(alertas: list[AlertaRisco] | list[dict]) -> str:
+    """Fonte da verdade: lista vazia é baixo; regulatorio/marca_copia é alto."""
+    tipos: set[str] = set()
+    for item in alertas:
+        if isinstance(item, AlertaRisco):
+            tipos.add(item.tipo)
+        elif isinstance(item, dict) and item.get("tipo"):
+            tipos.add(str(item["tipo"]))
+    if not tipos:
+        return "baixo"
+    if tipos & _ALERTAS_ALTOS:
+        return "alto"
+    if tipos & _ALERTAS_COPY:
+        return "medio"
+    return "baixo"
+
+
 class AnaliseAnuncioSchema(BaseModel):
     transcricao_video: str = Field(
         description="Transcrição apenas da locução e dos diálogos dos primeiros 30 segundos do vídeo."
@@ -152,6 +205,20 @@ class AnaliseAnuncioSchema(BaseModel):
             "Ex.: suporte monitor. Sem URL e sem marca inventada."
         ),
     )
+    nivel_risco: NivelRisco = Field(
+        default="baixo",
+        description=(
+            "baixo: sem alerta ou risco leve. medio: alerta de copy. "
+            "alto: regulatorio ou marca_copia. O validador recalcula a partir de alertas_risco."
+        ),
+    )
+    alertas_risco: List[AlertaRisco] = Field(
+        default_factory=list,
+        description=(
+            "Só riscos concretos no texto, mídia ou natureza do produto. "
+            "Lista vazia quando não houver risco. Não invente risco genérico."
+        ),
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -198,6 +265,11 @@ class AnaliseAnuncioSchema(BaseModel):
         if not 1 <= len(limpos) <= 2:
             raise ValueError("termos_busca traz 1 ou 2 termos")
         self.termos_busca = limpos
+        return self
+
+    @model_validator(mode="after")
+    def sincronizar_nivel_risco(self) -> "AnaliseAnuncioSchema":
+        self.nivel_risco = nivel_risco_de(self.alertas_risco)  # type: ignore[assignment]
         return self
 
 

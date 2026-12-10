@@ -100,6 +100,8 @@ CREATE TABLE IF NOT EXISTS ofertas (
     trends_selo TEXT,
     trends_status TEXT,
     trends_consultado_em TIMESTAMPTZ,
+    nivel_risco TEXT,
+    alertas_risco JSONB NOT NULL DEFAULT '[]'::jsonb,
     CONSTRAINT ofertas_status_qualificacao_check
         CHECK (status_qualificacao IN ('pendente', 'pendente_lp', 'processando_ia', 'concluido', 'descartado_local')),
     CONSTRAINT ofertas_score_check
@@ -140,7 +142,9 @@ CREATE TABLE IF NOT EXISTS ofertas (
     CONSTRAINT ofertas_trends_selo_check
         CHECK (trends_selo IS NULL OR trends_selo IN ('em_alta', 'estavel', 'sazonal')),
     CONSTRAINT ofertas_trends_status_check
-        CHECK (trends_status IS NULL OR trends_status IN ('consultado', 'trends_indisponivel'))
+        CHECK (trends_status IS NULL OR trends_status IN ('consultado', 'trends_indisponivel')),
+    CONSTRAINT ofertas_nivel_risco_check
+        CHECK (nivel_risco IS NULL OR nivel_risco IN ('baixo', 'medio', 'alto'))
 );
 
 ALTER TABLE ofertas
@@ -682,5 +686,6 @@ INSERT INTO schema_migrations (versao) VALUES
     ('026_viabilidade_funil'),
     ('027_tipo_angulo'),
     ('028_ponte_operacional'),
-    ('029_google_trends')
+    ('029_google_trends'),
+    ('030_risco_cdc_meta')
 ON CONFLICT (versao) DO NOTHING;
