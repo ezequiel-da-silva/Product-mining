@@ -9,7 +9,7 @@ As skills estão em `docs/SKILLS_IA.md`. Esta lista é o que uma amostra manual 
 3. **Margem**. `margem_estimada_pct` fica entre 0 e 100 e representa a estimativa de sourcing na China. Ela não é o COGS lido no 1688 ou no AliExpress.
 4. **Fora da skill**. Fornecedor, custo e depoimento de cliente não saem do modelo. Se a resposta inventar esses dados, o schema não tem onde gravá-los.
 5. **Janela**. Transcrição e gancho cobrem os primeiros 30 segundos. O gancho descreve os 3 primeiros.
-6. **Schema**. JSON inválido ou campo fora do contrato não volta para a fila multimodal. A análise paga segue para `ai_dead_letter`.
+6. **Schema**. JSON inválido ou campo fora do contrato não volta para a fila multimodal. A análise paga fica na tabela `falha_ia_definitiva`.
 
 ## Ângulo
 

@@ -8,7 +8,7 @@ O sistema recolhe anúncios da Biblioteca do Facebook, qualifica a oferta, lê o
 
 1. O producer conecta por CDP a um navegador anti-detect e intercepta o GraphQL da biblioteca. A porta CDP fica no host, fora de `0.0.0.0`; no Windows, `infra/cdp-bridge.ps1` restringe o tráfego a `Loopback` + sub-rede dinâmica do adaptador virtual WSL/Rancher.
 2. A qualificação exige `url_destino` em `https://`, calcula o score, sobe o vídeo ao Cloudflare R2 com IP pinning (`core/http_seguro.py`) e guarda o SHA-256 + pHash perceptual. Quando o vídeo já existe no R2, reaproveita os hashes persistidos no Postgres ou calcula no stream local sem reupload para não pular a deduplicação visual. Um criativo já analisado herda a análise da irmã e segue para a página desta oferta.
-3. O worker de IA baixa o vídeo, chama o Gemini com as skills de `prompts/` e grava transcrição, nicho, objeções, preço falado, margem estimada e embedding. Falha de schema com análise já paga vai para `ai_dead_letter`. Apenas erros HTTP `4xx` definitivos (`!= 429`) são permanentes; `5xx` e `429` são transitórios.
+3. O worker de IA baixa o vídeo, chama o Gemini com as skills de `prompts/` e grava transcrição, nicho, objeções, preço falado, margem estimada e embedding. Falha de schema com análise já paga vai para a tabela `falha_ia_definitiva`. Apenas erros HTTP `4xx` definitivos (`!= 429`) são permanentes; `5xx` e `429` são transitórios.
 4. A página de destino é lida exclusivamente em `https://` (recusando `http://` e downgrade em redirect) com socket preso no IP público validado (`core/http_seguro.py`, preservando SNI, TLS `verify=True` e `Host`). O preço só entra em BRL ou USD. Valor ambíguo é descartado.
 5. Criativos do mesmo produto apontam para a oferta mais antiga. Essa canônica fica com `oferta_canonica_id` nulo. A triagem do grupo sobe para ela.
 6. A oferta canônica, depois da leitura de preço, passa pela busca reversa de imagem no 1688 e no AliExpress (com validação SSRF e IP pinning em `link_authenticator.py`). O resultado grava COGS, URL do fornecedor e até cinco depoimentos de 5 estrelas.
@@ -38,7 +38,7 @@ O sistema recolhe anúncios da Biblioteca do Facebook, qualifica a oferta, lê o
 
 - `qualification_queue`: anúncio novo, revisão de preço, grupo e fornecedor.
 - `ai_multimodal_queue`: análise do vídeo e ângulo de teste.
-- `ai_dead_letter`: falha definitiva já paga. Não entra no worker padrão.
+- Tabela `falha_ia_definitiva` (Postgres): fonte única de falhas definitivas já pagas. Reprocesso entra em `ai_multimodal_queue` via `reprocessar_falha_da_tabela`.
 - `lifecycle_queue`: expiração noturna.
 - `trends_queue`: Google Trends da canônica, depois de preço e fornecedor. Não bloqueia a oferta.
 

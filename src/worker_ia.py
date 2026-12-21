@@ -123,8 +123,6 @@ if os.path.exists(PERSONA_PATH):
         logger.warning(f"Falha ao ler {PERSONA_PATH}, usando instrução padrão: {e}")
 MODELO_EMBEDDING = "gemini-embedding-2"
 DIMENSAO_EMBEDDING = 768
-FILA_DEAD_LETTER = "ai_dead_letter"
-TAREFA_DEAD_LETTER = "src.worker_ia.reprocessar_falha_definitiva"
 MILHAO_TOKENS = Decimal(1_000_000)
 PRECISAO_CUSTO = Decimal("0.000001")
 _tokens_embedding_pendentes: dict[str, int | None] = {"valor": None}
@@ -373,12 +371,12 @@ def _preco_vigente(cur, modelo: str) -> dict | None:
 def persistir_resultado_ia(
     oferta_id: int,
     dados: dict,
-    embedding: list,
+    embedding: list | None,
     token: str,
     uso_tokens: dict | None = None,
 ) -> bool:
     """Grava o enriquecimento somente se esta execução ainda possui a reserva."""
-    embedding_str = f"[{','.join(map(str, embedding))}]"
+    embedding_str = f"[{','.join(map(str, embedding))}]" if embedding else None
     uso_tokens = uso_tokens or {}
     moeda = dados.get("preco_moeda")
     preco = dados.get("preco_oferta_estimado")
@@ -793,29 +791,6 @@ def _kwargs_retry(task, analise: dict | None, uso_tokens: dict | None) -> dict:
     return {"kwargs": novos}
 
 
-def _publicar_falha_definitiva(
-    oferta_id: int,
-    video_url_r2: str | None,
-    ad_copy_texto: str | None,
-    analise: dict | None,
-    uso_tokens: dict | None,
-    erro: Exception,
-) -> None:
-    """Entrega a falha definitiva com a análise já paga, para reprocessar sem novo upload."""
-    app.send_task(
-        TAREFA_DEAD_LETTER,
-        kwargs={
-            "oferta_id": oferta_id,
-            "video_url_r2": video_url_r2,
-            "ad_copy_texto": ad_copy_texto,
-            "analise": analise,
-            "uso_tokens": uso_tokens,
-            "erro": f"{type(erro).__name__}: {erro}"[:500],
-        },
-        queue=FILA_DEAD_LETTER,
-    )
-
-
 def _montar_contexto_falha(
     erro: Exception,
     analise: dict | None,
@@ -880,31 +855,15 @@ def _tratar_falha_processamento(
         if not entregue:
             return {"status": "erro_persistencia", "oferta_id": oferta_id}
         if republicar:
-            try:
-                _publicar_falha_definitiva(
-                    oferta_id,
-                    video_url_r2,
-                    ad_copy_texto,
-                    analise,
-                    uso_tokens,
-                    erro,
-                )
-            except Exception:
-                logger.exception(
-                    "[Oferta %s] A fila %s não recebeu a falha; a tabela segue como reprocesso.",
-                    oferta_id,
-                    FILA_DEAD_LETTER,
-                )
             logger.error(
-                "[Oferta %s] Falha permanente gravada e publicada em %s (%s): %s",
+                "[Oferta %s] Falha permanente gravada em falha_ia_definitiva (%s): %s",
                 oferta_id,
-                FILA_DEAD_LETTER,
                 type(erro).__name__,
                 erro,
             )
         else:
             logger.error(
-                "[Oferta %s] Reprocesso da dead letter falhou de forma definitiva (%s): %s",
+                "[Oferta %s] Reprocesso de falha_ia_definitiva falhou de forma definitiva (%s): %s",
                 oferta_id,
                 type(erro).__name__,
                 erro,
@@ -1128,34 +1087,6 @@ def processar_anuncio_multimodal(
 ):
     """Consome a mídia permanente do R2, processa com Gemini e grava o custo do modelo."""
     return _processar_anuncio(self, oferta_id, video_url_r2, ad_copy_texto, analise, uso_tokens)
-
-
-@app.task(bind=True, max_retries=3, rate_limit="10/m")
-def reprocessar_falha_definitiva(
-    self,
-    oferta_id: int,
-    video_url_r2: str,
-    ad_copy_texto: str,
-    analise: dict | None = None,
-    uso_tokens: dict | None = None,
-    erro: str | None = None,
-):
-    """Reprocessa a mensagem de ai_dead_letter. Não publica outra falha definitiva."""
-    logger.info(
-        "[Oferta %s] Reprocesso a partir de %s. Erro anterior: %s",
-        oferta_id,
-        FILA_DEAD_LETTER,
-        erro,
-    )
-    return _processar_anuncio(
-        self,
-        oferta_id,
-        video_url_r2,
-        ad_copy_texto,
-        analise,
-        uso_tokens,
-        republicar_falha=False,
-    )
 
 
 def _ler_falha(falha_id: int) -> dict | None:

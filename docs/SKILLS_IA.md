@@ -28,7 +28,7 @@ A copy entra no template já cortada em 2.000 caracteres. Se o arquivo Jinja nã
 
 O embedding de 768 dimensões usa `gemini-embedding-2` sobre nicho, gatilho, gancho e os primeiros 500 caracteres da transcrição. A busca do painel reutiliza o vetor da frase na paginação.
 
-Uma resposta que não valida o schema não volta para a fila multimodal. O payload pago segue para `ai_dead_letter` e só sai de lá por `reprocessar_falha_definitiva`.
+Uma resposta que não valida o schema não volta para a fila multimodal. O payload pago fica na tabela `falha_ia_definitiva` e só sai de lá por `reprocessar_falha_da_tabela` (ou CLI de recuperação em `src/reprocesso_ia.py`).
 
 ## Ângulo de teste A/B
 

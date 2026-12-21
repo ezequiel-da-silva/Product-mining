@@ -45,19 +45,9 @@ VIDEO_R2_URL = "https://account.r2.cloudflarestorage.com/video.mp4"
 
 
 def _assert_dead_letter(send_task, *, com_analise: bool) -> None:
-    send_task.assert_called_once()
-    assert send_task.call_args.args[0] == "src.worker_ia.reprocessar_falha_definitiva"
-    assert send_task.call_args.kwargs["queue"] == "ai_dead_letter"
-    payload = send_task.call_args.kwargs["kwargs"]
-    assert payload["oferta_id"] == 7
-    assert payload["video_url_r2"] == VIDEO_R2_URL
-    assert payload["ad_copy_texto"] == "copy"
-    assert "erro" in payload
-    if com_analise:
-        assert payload["analise"]["nicho"] == "Saúde e Beleza"
-        assert payload["analise"]["gancho_3s"] == "Abertura rápida"
-    else:
-        assert payload["analise"] is None
+    """Falha definitiva não publica mais na fila órfã ai_dead_letter do Redis."""
+    _ = com_analise
+    send_task.assert_not_called()
 
 
 def _dns(ip: str):
@@ -849,9 +839,28 @@ def test_persistir_grava_custo_quando_ha_preco_vigente(monkeypatch):
     assert "preco_modelo_ia" in cursor.execute.call_args_list[0].args[0]
 
 
-def test_reprocesso_da_dead_letter_reusa_analise_e_nao_republica(monkeypatch):
+def test_reprocesso_da_tabela_reusa_analise_e_nao_publica_no_redis(monkeypatch):
+    import json
+
     import src.worker_ia as worker
 
+    monkeypatch.setattr(
+        worker,
+        "_ler_falha",
+        lambda _fid: {
+            "id": 99,
+            "oferta_id": 7,
+            "video_url_r2": VIDEO_R2_URL,
+            "ad_copy_texto": "copy",
+            "analise": _dados_analise(),
+            "uso_tokens": {"prompt": 10, "saida": 2},
+            "classe": "estrutural",
+            "estado": "em_reprocesso",
+        },
+    )
+    monkeypatch.setattr(worker, "_ler_resposta_bruta", lambda _oid: json.dumps(_dados_analise()))
+    atualizar = MagicMock()
+    monkeypatch.setattr(worker, "_atualizar_estado_falha", atualizar)
     monkeypatch.setattr(
         worker,
         "_reservar_oferta_para_processamento",
@@ -870,27 +879,36 @@ def test_reprocesso_da_dead_letter_reusa_analise_e_nao_republica(monkeypatch):
     monkeypatch.setattr(worker.app, "send_task", send_task)
     worker._tokens_embedding_pendentes["valor"] = None
 
-    result = worker.reprocessar_falha_definitiva(
-        MagicMock(),
-        7,
-        VIDEO_R2_URL,
-        "copy",
-        analise=_dados_analise(),
-        uso_tokens={"prompt": 10, "saida": 2},
-        erro="ValueError: vídeo inválido",
-    )
+    result = worker.reprocessar_falha_da_tabela(MagicMock(), 99)
 
     assert result["nicho"] == "Saúde e Beleza"
     baixar.assert_not_called()
     upload.assert_not_called()
     gerar.assert_not_called()
     send_task.assert_not_called()
+    atualizar.assert_called_once_with(99, "resolvida", False)
     assert persist.call_args.args[4] == {"prompt": 10, "saida": 2}
 
 
-def test_reprocesso_definitivo_nao_devolve_outra_mensagem(monkeypatch):
+def test_reprocesso_definitivo_da_tabela_nao_publica_no_redis(monkeypatch):
     import src.worker_ia as worker
 
+    monkeypatch.setattr(
+        worker,
+        "_ler_falha",
+        lambda _fid: {
+            "id": 100,
+            "oferta_id": 7,
+            "video_url_r2": VIDEO_R2_URL,
+            "ad_copy_texto": "copy",
+            "analise": None,
+            "uso_tokens": None,
+            "classe": "transporte",
+            "estado": "em_reprocesso",
+        },
+    )
+    atualizar = MagicMock()
+    monkeypatch.setattr(worker, "_atualizar_estado_falha", atualizar)
     monkeypatch.setattr(
         worker,
         "_reservar_oferta_para_processamento",
@@ -908,33 +926,30 @@ def test_reprocesso_definitivo_nao_devolve_outra_mensagem(monkeypatch):
     task_self.request.retries = 0
     task_self.max_retries = 3
 
-    result = worker.reprocessar_falha_definitiva(
-        task_self,
-        7,
-        VIDEO_R2_URL,
-        "copy",
-        analise=None,
-        erro="ValueError: anterior",
-    )
+    result = worker.reprocessar_falha_da_tabela(task_self, 100)
 
     assert result == {"status": "dead_letter", "oferta_id": 7}
     send_task.assert_not_called()
     task_self.retry.assert_not_called()
+    atualizar.assert_called_once_with(100, "pendente", True)
 
 
-def test_dead_letter_tem_fila_propria_fora_do_worker_padrao():
+def test_fila_orfa_ai_dead_letter_foi_aposentada():
     from pathlib import Path
 
     from core.celery_app import app
+    from src import metricas
 
-    assert app.conf.task_routes["src.worker_ia.reprocessar_falha_definitiva"]["queue"] == "ai_dead_letter"
+    assert "src.worker_ia.reprocessar_falha_definitiva" not in app.conf.task_routes
+    assert app.conf.task_routes["src.worker_ia.reprocessar_falha_da_tabela"]["queue"] == "ai_multimodal_queue"
     assert app.conf.task_routes["src.worker_ia.gerar_angulos_em_teste"]["queue"] == "ai_multimodal_queue"
     assert app.conf.beat_schedule["gerar-angulos-em-teste"]["task"] == "src.worker_ia.gerar_angulos_em_teste"
     assert app.conf.beat_schedule["revisar-concluidas"]["task"] == "tasks.qualification.revisar_concluidas"
-    assert "ai_dead_letter" in {fila.name for fila in app.conf.task_queues}
+    assert "ai_dead_letter" not in {fila.name for fila in app.conf.task_queues}
+    assert "ai_dead_letter" not in metricas.FILAS
     compose = Path(__file__).resolve().parents[1].joinpath("docker-compose.yml").read_text(encoding="utf-8")
     assert "-Q ai_multimodal_queue" in compose
-    assert "ai_dead_letter" not in compose.split("-Q ai_multimodal_queue", 1)[1].split("\n", 1)[0]
+    assert "ai_dead_letter" not in compose
 
 
 def test_angulo_nao_chama_o_modelo_sem_oferta_em_teste(monkeypatch):
@@ -1089,3 +1104,124 @@ def test_persistir_resultado_ia_usa_booleano_explicito_para_dados_comerciais_aus
     )
     assert params_com_preco["preco"] == 49.90
     assert params_com_preco["ausentes"] is False
+
+
+def test_persistir_resultado_ia_aceita_embedding_nulo(monkeypatch):
+    import src.worker_ia as worker
+
+    monkeypatch.setattr(worker, "aplicar_preco_lido", MagicMock())
+    cursor = MagicMock()
+    cursor.rowcount = 1
+    cursor.fetchone.return_value = {"url_destino": "https://loja.example/p"}
+    cursor.fetchall.return_value = []
+    _pool(monkeypatch, cursor)
+
+    assert worker.persistir_resultado_ia(12, _dados_analise(), None, "tok-null") is True
+    _sql, params = next(call.args for call in cursor.execute.call_args_list if "UPDATE ofertas" in call.args[0])
+    assert params["embedding"] is None
+
+
+def test_normalizar_analise_salva_aplica_defaults_em_json_antigo():
+    from src.reprocesso_ia import normalizar_analise_salva
+
+    legado = _dados_analise()
+    for campo in ("termos_busca", "nivel_risco", "alertas_risco"):
+        legado.pop(campo, None)
+    normalizado = normalizar_analise_salva(legado)
+    assert normalizado is not None
+    assert normalizado["termos_busca"] == []
+    assert normalizado["nivel_risco"] == "baixo"
+    assert normalizado["alertas_risco"] == []
+    assert normalizado["nicho"] == "Saúde e Beleza"
+
+
+def test_recuperar_ofertas_ambiguous_dry_run_e_aplicar_sem_chamar_gemini(monkeypatch):
+    import src.reprocesso_ia as reprocesso
+    import src.worker_ia as worker
+
+    analise_antiga = _dados_analise()
+    analise_antiga["preco_oferta_estimado"] = None
+    analise_antiga["preco_moeda"] = None
+    for campo in ("termos_busca", "nivel_risco", "alertas_risco"):
+        analise_antiga.pop(campo, None)
+    candidatas = [
+        {
+            "falha_id": 102,
+            "oferta_id": 501,
+            "analise": analise_antiga,
+            "uso_tokens": {"prompt": 100, "saida": 20},
+            "status_qualificacao": "pendente",
+            "linhas_da_oferta": 2,
+        },
+        {
+            "falha_id": 105,
+            "oferta_id": 502,
+            "analise": analise_antiga,
+            "uso_tokens": None,
+            "status_qualificacao": "pendente",
+            "linhas_da_oferta": 1,
+        },
+        {
+            "falha_id": 109,
+            "oferta_id": 503,
+            "analise": analise_antiga,
+            "uso_tokens": None,
+            "status_qualificacao": "concluido",
+            "linhas_da_oferta": 1,
+        },
+    ]
+
+    cursor = MagicMock()
+    cursor.fetchall.return_value = candidatas
+    cursor.rowcount = 2
+    _pool(monkeypatch, cursor)
+
+    gerar = MagicMock()
+    embed = MagicMock()
+    monkeypatch.setattr(worker.cliente_ia.models, "generate_content", gerar)
+    monkeypatch.setattr(worker.cliente_ia.models, "embed_content", embed)
+    monkeypatch.setattr(
+        worker,
+        "_embedding_em_cache",
+        lambda _h, oferta_id: [0.2] * 768 if oferta_id == 501 else None,
+    )
+    persist = MagicMock(return_value=True)
+    monkeypatch.setattr(worker, "persistir_resultado_ia", persist)
+    monkeypatch.setattr(
+        worker,
+        "_reservar_oferta_para_processamento",
+        lambda oid: ("reserved", 0, f"tok-{oid}"),
+    )
+
+    dry = reprocesso.recuperar_ofertas_ambiguous_parameter(aplicar=False, gerar_embedding=False)
+    assert dry["modo"] == "dry_run"
+    assert dry["ofertas_encontradas"] == 3
+    assert dry["linhas_encontradas"] == 4
+    assert dry["ofertas_duplicadas"] == 1
+    assert dry["ja_concluidas"] == 1
+    assert dry["embeddings_em_cache"] == 1
+    assert dry["sem_embedding"] == 1
+    assert dry["recuperadas"] == 0
+    persist.assert_not_called()
+    gerar.assert_not_called()
+    embed.assert_not_called()
+
+    aplicado = reprocesso.recuperar_ofertas_ambiguous_parameter(aplicar=True, gerar_embedding=False)
+    assert aplicado["modo"] == "aplicar"
+    assert aplicado["recuperadas"] == 2
+    assert aplicado["ja_concluidas"] == 1
+    assert aplicado["embeddings_em_cache"] == 1
+    assert aplicado["sem_embedding"] == 1
+    assert aplicado["embeddings_gerados"] == 0
+    assert persist.call_count == 2
+    # Oferta 501 recebeu embedding do cache; 502 recebeu None sem chamar embed_content
+    assert persist.call_args_list[0].args[2] == [0.2] * 768
+    assert persist.call_args_list[1].args[2] is None
+    gerar.assert_not_called()
+    embed.assert_not_called()
+    updates_resolvida = [
+        call.args
+        for call in cursor.execute.call_args_list
+        if "UPDATE falha_ia_definitiva" in call.args[0] and "estado = 'resolvida'" in call.args[0]
+    ]
+    assert [params["oferta_id"] for _sql, params in updates_resolvida] == [501, 502, 503]

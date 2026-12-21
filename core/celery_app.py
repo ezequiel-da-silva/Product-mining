@@ -25,7 +25,6 @@ app.conf.update(
     task_routes={
         "tasks.qualification.*": {"queue": "qualification_queue"},
         "src.worker_ia.processar_anuncio_multimodal": {"queue": "ai_multimodal_queue"},
-        "src.worker_ia.reprocessar_falha_definitiva": {"queue": "ai_dead_letter"},
         "src.worker_ia.reprocessar_falha_da_tabela": {"queue": "ai_multimodal_queue"},
         "src.worker_ia.gerar_angulos_em_teste": {"queue": "ai_multimodal_queue"},
         "tasks.lifecycle.expirar_ofertas_fracas": {"queue": "lifecycle_queue"},
@@ -102,7 +101,6 @@ app.conf.update(
     task_queues=(
         Queue("qualification_queue"),
         Queue("ai_multimodal_queue"),
-        Queue("ai_dead_letter"),
         Queue("lifecycle_queue"),
         Queue("trends_queue"),
     ),

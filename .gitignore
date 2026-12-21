@@ -27,3 +27,6 @@ redis_data/
 # Metadados do macOS
 .DS_Store
 **/.DS_Store
+
+backup_*.jsonl
+backup_*.dump

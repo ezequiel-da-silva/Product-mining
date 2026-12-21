@@ -87,22 +87,18 @@ def reprocessar_falhas_ia() -> dict:
 
 @app.task(name="tasks.lifecycle.alertar_dlq_ia")
 def alertar_dlq_ia() -> dict:
-    """Conta pendências na tabela. LLEN só se o cliente Redis responder."""
+    """Conta pendências definitivas na tabela falha_ia_definitiva."""
     with _pool().connection() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) AS total FROM falha_ia_definitiva WHERE estado = 'pendente'")
             linha = cur.fetchone() or {}
         conn.commit()
     total = int(linha.get("total") or 0)
-    fila = _llen_dead_letter()
-    if fila is None:
-        logger.info("DLQ de IA: %s pendentes na tabela.", total)
-    else:
-        logger.info("DLQ de IA: %s pendentes na tabela; LLEN ai_dead_letter=%s.", total, fila)
+    logger.info("DLQ de IA: %s pendentes na tabela falha_ia_definitiva.", total)
     if total > LIMIAR_ALERTA:
         _postar_alerta(total)
     sessao = _alertar_sessao()
-    return {"pendentes": total, "fila": fila, "sessao": sessao}
+    return {"pendentes": total, "sessao": sessao}
 
 
 @app.task(name="tasks.lifecycle.coletar_paridade_cambio")
@@ -243,22 +239,6 @@ def _enviar_reprocesso(falha_id: int) -> bool:
         logger.exception("Não foi possível enfileirar a falha %s.", falha_id)
         return False
     return True
-
-
-def _llen_dead_letter() -> int | None:
-    url = os.environ.get("REDIS_URL", "").strip()
-    if not url:
-        return None
-    try:
-        import redis
-    except ImportError:
-        return None
-    try:
-        cliente = redis.Redis.from_url(url, socket_connect_timeout=1, socket_timeout=1)
-        return int(cliente.llen("ai_dead_letter"))
-    except Exception:
-        logger.info("LLEN da ai_dead_letter indisponível.")
-        return None
 
 
 def _alertar_sessao() -> str | None:

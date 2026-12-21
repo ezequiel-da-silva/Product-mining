@@ -18,7 +18,7 @@ description: Mantém o contrato Gemini de extração e ângulo, o cache de embed
 - `nivel_risco` e `alertas_risco` (CDC/reguladores/Meta) só com evidência concreta; o validador recalcula o nível.
 - Se o Jinja não estiver no disco, o worker usa o roteiro embutido em `_obter_prompt_final`. Mantenha os dois alinhados.
 - Embedding 768d (`gemini-embedding-2`) reutiliza o vetor quando o hash do texto já existe. Isso não é context cache.
-- Resposta que não valida o schema não volta para a fila multimodal. O payload pago vai para `ai_dead_letter` e só sai por `reprocessar_falha_definitiva` (`src/reprocesso_ia.py`).
+- Resposta que não valida o schema não volta para a fila multimodal. O payload pago fica na tabela `falha_ia_definitiva` e sai por `reprocessar_falha_da_tabela` ou pela CLI de recuperação em `src/reprocesso_ia.py`.
 - Erros HTTP do Gemini (`src/worker_ia.py`): `_erro_permanente` marca apenas `4xx` definitivos (`400 <= codigo < 500` e `codigo != 429`); `5xx` e `429` são transitórios (retry). Em `gerar_angulos_em_teste`, HTTP `429` interrompe o lote imediatamente (`_cota_esgotada`).
 - `MODELO_JUIZ` vazio ou igual ao modelo da extração responde `sem_juiz` e não chama a API. Com outro modelo, amostra 2% das conclusões do dia na `ai_multimodal_queue`. HTTP 429 interrompe o lote, apaga amostras ainda sem parecer e não reagenda. O Beat só enfileira.
 - `triagem_local` só entra se `MODELO_TRIAGEM_PATH` aponta para um arquivo. Confiança ≥ 0,90 em `generico` ou rótulo fora do catálogo descarta local e não entra na fila. Abaixo disso, segue para o Gemini.

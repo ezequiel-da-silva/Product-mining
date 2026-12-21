@@ -68,7 +68,7 @@ def test_yaml_invalido_nao_troca_o_literal():
 def test_sdd_yaml_e_colunas_do_contrato():
     sdd = (RAIZ / "docs/SDD.md").read_text(encoding="utf-8")
     assert "768" in sdd
-    assert "ai_dead_letter" in sdd
+    assert "falha_ia_definitiva" in sdd
     assert "BRL ou USD" in sdd
     assert "partição mensal" in sdd
     assert "oferta_vetor" in sdd
