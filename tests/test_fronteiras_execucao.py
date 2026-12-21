@@ -115,14 +115,16 @@ class _Redis:
         self.pausado = True
 
 
-def test_egress_pausa_depois_de_vinte_e_nao_grava_durante_a_pausa(monkeypatch):
+def test_egress_pausa_depois_de_vinte_e_nao_grava_durante_a_pausa(monkeypatch, caplog):
     cliente = _Redis()
     monkeypatch.setattr("src.egress_pausa._cliente", lambda: cliente)
-    for _ in range(13):
-        registrar_resultado(False)
-    for _ in range(7):
-        registrar_resultado(True)
+    with caplog.at_level("WARNING", logger="src.egress_pausa"):
+        for _ in range(13):
+            registrar_resultado(False)
+        for _ in range(7):
+            registrar_resultado(True)
     assert cliente.pausado is True
+    assert any("30%" in msg and "30%%" not in msg for msg in caplog.messages)
     antes = len(cliente.membros)
     registrar_resultado(True)
     assert len(cliente.membros) == antes

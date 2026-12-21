@@ -287,40 +287,63 @@ def _ler_corpo(resposta: requests.Response) -> str | None:
     return b"".join(pedacos).decode("utf-8", errors="replace")
 
 
-def buscar_html(url: str, tentativa: int = 0) -> str | None:
-    """Lê o HTML em HTTPS no IP já validado. Recusa HTTP, downgrade e rede local."""
+CODIGOS_BLOQUEIO_EGRESS = frozenset({403, 429})
+
+
+def _eh_bloqueio_http(resposta) -> bool:
+    status = int(getattr(resposta, "status_code", 0) or 0)
+    if status in CODIGOS_BLOQUEIO_EGRESS:
+        return True
+    if status == 503:
+        headers = getattr(resposta, "headers", None) or {}
+        if (
+            headers.get("cf-mitigated")
+            or "cloudflare" in str(headers.get("Server") or headers.get("server") or "").lower()
+        ):
+            return True
+    return False
+
+
+def _buscar_html_detalhado(url: str, tentativa: int = 0) -> tuple[str | None, bool]:
+    """Lê o HTML em HTTPS no IP já validado e distingue bloqueio real de 404/DNS morto."""
     from src.egress_pausa import pausa_ativa
 
     if pausa_ativa():
         logger.info("Egress pausado. A página não é aberta.")
-        return None
+        return None, False
     atual = url
     for _ in range(MAX_REDIRECIONAMENTOS + 1):
         partes = urlsplit(atual)
         if partes.scheme != "https" or not partes.hostname:
-            return None
+            return None, False
         ips = resolver_publico(partes.hostname)
         if not ips:
             logger.info("Página recusada por host não público.")
-            return None
+            return None, False
         try:
             resposta = _abrir_pagina(atual, partes.hostname, ips[0], tentativa)
         except Exception:
             logger.info("Falha ao ler a página.")
-            return None
+            return None, False
         try:
             if resposta.is_redirect:
                 destino = resposta.headers.get("Location")
                 if not destino:
-                    return None
+                    return None, False
                 atual = urljoin(atual, destino)
                 continue
             if resposta.status_code != 200:
-                return None
-            return _ler_corpo(resposta)
+                return None, _eh_bloqueio_http(resposta)
+            return _ler_corpo(resposta), False
         finally:
             resposta.close()
-    return None
+    return None, False
+
+
+def buscar_html(url: str, tentativa: int = 0) -> str | None:
+    """Lê o HTML em HTTPS no IP já validado. Recusa HTTP, downgrade e rede local."""
+    corpo, _bloqueou = _buscar_html_detalhado(url, tentativa)
+    return corpo
 
 
 def codigo_http(url: str) -> int | None:
@@ -522,17 +545,24 @@ def avaliar_destino(url: str) -> LeituraPagina:
     if not isinstance(url, str) or not url.strip():
         return LeituraPagina("ausente")
     endereco = url.strip()
-    leitura = LeituraPagina("bloqueado")
+    leitura = LeituraPagina("ausente")
+    bloqueou_egress = False
     html = None
     for tentativa in range(_rodadas_egress(endereco)):
-        corpo = buscar_html(endereco, tentativa)
+        corpo, bloqueou_http = _buscar_html_detalhado(endereco, tentativa)
         if not isinstance(corpo, str):
-            leitura = LeituraPagina("bloqueado")
-            continue
+            if bloqueou_http:
+                leitura = LeituraPagina("bloqueado")
+                bloqueou_egress = True
+                continue
+            leitura = LeituraPagina("ausente")
+            bloqueou_egress = False
+            break
         html = corpo
         leitura = classificar_pagina(corpo)
-        if leitura.origem != "bloqueado":
+        bloqueou_egress = leitura.origem == "bloqueado"
+        if not bloqueou_egress:
             break
     leitura = _com_funil(leitura, html)
-    registrar_resultado(leitura.origem == "bloqueado")
+    registrar_resultado(bloqueou_egress)
     return _shopify_quando_falha(endereco, leitura)

@@ -57,6 +57,6 @@ def registrar_resultado(bloqueou: bool) -> None:
         bloqueios = sum(1 for item in membros if b":1:" in item)
         if bloqueios / len(membros) > LIMIAR:
             cliente.set(CHAVE_PAUSA, "1", ex=PAUSA_SEGUNDOS)
-            logger.warning("Egress pausado: bloqueios acima de 30%% em 5 minutos.")
+            logger.warning("Egress pausado: bloqueios acima de 30% em 5 minutos.")
     except Exception:
         logger.info("Não foi possível registrar o egress.")

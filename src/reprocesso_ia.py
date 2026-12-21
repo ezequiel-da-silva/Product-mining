@@ -37,6 +37,31 @@ WHERE oferta_id = %(oferta_id)s
   AND analise IS NOT NULL
 """
 
+SQL_TOTAL_SEM_EMBEDDING = """
+SELECT COUNT(*) AS total
+FROM ofertas
+WHERE status_qualificacao = 'concluido'
+  AND embedding_analise IS NULL
+"""
+
+SQL_LOTE_SEM_EMBEDDING = """
+SELECT id, transcricao_video, nicho, sub_nicho, gatilho_mental, gancho_3s, embedding_texto_hash
+FROM ofertas
+WHERE status_qualificacao = 'concluido'
+  AND embedding_analise IS NULL
+ORDER BY id
+LIMIT %(lote)s
+"""
+
+SQL_GRAVAR_EMBEDDING_OFERTA = """
+UPDATE ofertas
+SET embedding_analise = %(embedding)s::vector,
+    embedding_texto_hash = %(texto_hash)s
+WHERE id = %(id)s
+  AND status_qualificacao = 'concluido'
+  AND embedding_analise IS NULL
+"""
+
 
 def classe_da_excecao(erro: BaseException) -> str:
     """JSON inválido e validação são estruturais. O resto que esgota retry é transporte."""
@@ -256,25 +281,159 @@ def recuperar_ofertas_ambiguous_parameter(
     return resumo
 
 
+def _eh_rate_limit_429(erro: BaseException) -> bool:
+    for atributo in ("code", "status_code"):
+        if getattr(erro, atributo, None) == 429:
+            return True
+    mensagem = str(erro)
+    return "429" in mensagem or "RESOURCE_EXHAUSTED" in mensagem
+
+
+def _gravar_embedding_oferta(pool, oferta_id: int, vetor: list[float], texto_hash: str) -> bool:
+    embedding_str = f"[{','.join(map(str, vetor))}]"
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                SQL_GRAVAR_EMBEDDING_OFERTA,
+                {"embedding": embedding_str, "texto_hash": texto_hash, "id": oferta_id},
+            )
+            atualizada = cur.rowcount == 1
+        conn.commit()
+    return atualizada
+
+
+def _dados_texto_embedding(linha: dict) -> dict | None:
+    transcricao = str(linha.get("transcricao_video") or "").strip()
+    nicho = str(linha.get("nicho") or "").strip()
+    gatilho = str(linha.get("gatilho_mental") or "").strip()
+    gancho = str(linha.get("gancho_3s") or "").strip()
+    if not any((transcricao, nicho, gatilho, gancho)):
+        return None
+    return {
+        "transcricao_video": transcricao,
+        "nicho": nicho,
+        "sub_nicho": linha.get("sub_nicho"),
+        "gatilho_mental": gatilho,
+        "gancho_3s": gancho,
+    }
+
+
+def _processar_backfill_linha(
+    worker,
+    pool,
+    linha: dict,
+    resumo: dict,
+    *,
+    aplicar: bool,
+) -> bool:
+    oferta_id = int(linha["id"])
+    dados = _dados_texto_embedding(linha)
+    if dados is None:
+        resumo["invalidas"] += 1
+        return True
+
+    texto_hash = worker._hash_texto_embedding(worker._texto_embedding(dados))
+    vetor_cache = worker._embedding_em_cache(texto_hash, oferta_id)
+    if not aplicar:
+        chave = "embeddings_em_cache" if vetor_cache is not None else "sem_cache"
+        resumo[chave] += 1
+        return True
+
+    if vetor_cache is not None:
+        vetor = vetor_cache
+        resumo["embeddings_em_cache"] += 1
+    else:
+        try:
+            vetor = worker._obter_vetor_embedding(oferta_id, dados)
+        except Exception as erro:
+            if _eh_rate_limit_429(erro):
+                resumo["parou_por_429"] = True
+                logger.warning(
+                    "[Oferta %s] HTTP 429 ao gerar embedding no backfill; lote interrompido sem afetar linhas já gravadas.",
+                    oferta_id,
+                )
+                return False
+            logger.exception("[Oferta %s] Falha ao gerar embedding no backfill.", oferta_id)
+            resumo["falhas"] += 1
+            return True
+        resumo["embeddings_gerados"] += 1
+
+    if _gravar_embedding_oferta(pool, oferta_id, vetor, texto_hash):
+        resumo["atualizadas"] += 1
+    else:
+        resumo["ignoradas"] += 1
+    return True
+
+
+def backfill_embeddings_concluidas(*, aplicar: bool = False, lote: int = 50) -> dict:
+    """Preenche embedding_analise de ofertas concluídas sem vetor (0 chamadas a generate_content)."""
+    import src.worker_ia as worker
+
+    limite = max(1, int(lote))
+    pool = worker.get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(SQL_TOTAL_SEM_EMBEDDING)
+            total_row = cur.fetchone() or {}
+            cur.execute(SQL_LOTE_SEM_EMBEDDING, {"lote": limite})
+            linhas = [item for item in cur.fetchall() if isinstance(item, dict)]
+        conn.commit()
+
+    resumo = {
+        "modo": "aplicar" if aplicar else "dry_run",
+        "lote": limite,
+        "total_sem_embedding": int(total_row.get("total") or 0),
+        "selecionadas": len(linhas),
+        "atualizadas": 0,
+        "embeddings_em_cache": 0,
+        "embeddings_gerados": 0,
+        "sem_cache": 0,
+        "invalidas": 0,
+        "ignoradas": 0,
+        "falhas": 0,
+        "parou_por_429": False,
+    }
+
+    for linha in linhas:
+        if not _processar_backfill_linha(worker, pool, linha, resumo, aplicar=aplicar):
+            break
+
+    return resumo
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Recupera ofertas presas em falha_ia_definitiva por AmbiguousParameter sem chamar generate_content."
+        description="Recupera ofertas presas por AmbiguousParameter ou executa backfill de embeddings sem generate_content."
+    )
+    parser.add_argument(
+        "--backfill-embeddings",
+        action="store_true",
+        help="Seleciona ofertas concluídas com embedding_analise IS NULL e gera/reaproveita embeddings.",
+    )
+    parser.add_argument(
+        "--lote",
+        type=int,
+        default=50,
+        help="Tamanho do lote no modo --backfill-embeddings (padrão: 50).",
     )
     parser.add_argument(
         "--aplicar",
         action="store_true",
-        help="Persiste as ofertas no Postgres e marca as linhas em falha_ia_definitiva como resolvidas.",
+        help="Persiste as alterações no Postgres (sem esta flag executa em dry-run).",
     )
     parser.add_argument(
         "--gerar-embedding",
         action="store_true",
-        help="Chama gemini-embedding-2 quando não houver embedding em cache (exige --aplicar).",
+        help="No modo AmbiguousParameter, chama gemini-embedding-2 quando não houver cache (exige --aplicar).",
     )
     args = parser.parse_args()
-    resultado = recuperar_ofertas_ambiguous_parameter(
-        aplicar=args.aplicar,
-        gerar_embedding=args.gerar_embedding and args.aplicar,
-    )
+    if args.backfill_embeddings:
+        resultado = backfill_embeddings_concluidas(aplicar=args.aplicar, lote=args.lote)
+    else:
+        resultado = recuperar_ofertas_ambiguous_parameter(
+            aplicar=args.aplicar,
+            gerar_embedding=args.gerar_embedding and args.aplicar,
+        )
     print(json.dumps(resultado, ensure_ascii=False, indent=2))
 
 

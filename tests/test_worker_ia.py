@@ -934,17 +934,26 @@ def test_reprocesso_definitivo_da_tabela_nao_publica_no_redis(monkeypatch):
     atualizar.assert_called_once_with(100, "pendente", True)
 
 
-def test_fila_orfa_ai_dead_letter_foi_aposentada():
+def test_fila_orfa_ai_dead_letter_foi_aposentada(monkeypatch):
     from pathlib import Path
 
-    from core.celery_app import app
+    from core.celery_app import _beat_schedule, app
     from src import metricas
 
     assert "src.worker_ia.reprocessar_falha_definitiva" not in app.conf.task_routes
     assert app.conf.task_routes["src.worker_ia.reprocessar_falha_da_tabela"]["queue"] == "ai_multimodal_queue"
     assert app.conf.task_routes["src.worker_ia.gerar_angulos_em_teste"]["queue"] == "ai_multimodal_queue"
-    assert app.conf.beat_schedule["gerar-angulos-em-teste"]["task"] == "src.worker_ia.gerar_angulos_em_teste"
+    assert app.conf.task_routes["src.worker_ia.gerar_variacoes_copy"]["queue"] == "ai_multimodal_queue"
     assert app.conf.beat_schedule["revisar-concluidas"]["task"] == "tasks.qualification.revisar_concluidas"
+    assert app.conf.beat_schedule["avaliar-amostra-ia"]["task"] == "src.worker_ia.avaliar_amostra"
+    monkeypatch.delenv("ATIVAR_TAREFAS_IA_SECUNDARIAS", raising=False)
+    agenda_padrao = _beat_schedule()
+    assert "gerar-angulos-em-teste" not in agenda_padrao
+    assert "gerar-variacoes-copy" not in agenda_padrao
+    monkeypatch.setenv("ATIVAR_TAREFAS_IA_SECUNDARIAS", "true")
+    agenda_ativa = _beat_schedule()
+    assert agenda_ativa["gerar-angulos-em-teste"]["task"] == "src.worker_ia.gerar_angulos_em_teste"
+    assert agenda_ativa["gerar-variacoes-copy"]["task"] == "src.worker_ia.gerar_variacoes_copy"
     assert "ai_dead_letter" not in {fila.name for fila in app.conf.task_queues}
     assert "ai_dead_letter" not in metricas.FILAS
     compose = Path(__file__).resolve().parents[1].joinpath("docker-compose.yml").read_text(encoding="utf-8")
@@ -1225,3 +1234,99 @@ def test_recuperar_ofertas_ambiguous_dry_run_e_aplicar_sem_chamar_gemini(monkeyp
         if "UPDATE falha_ia_definitiva" in call.args[0] and "estado = 'resolvida'" in call.args[0]
     ]
     assert [params["oferta_id"] for _sql, params in updates_resolvida] == [501, 502, 503]
+
+
+def test_backfill_embeddings_dry_run_aplicar_cache_e_parada_429(monkeypatch):
+    import src.reprocesso_ia as reprocesso
+    import src.worker_ia as worker
+
+    linhas = [
+        {
+            "id": 701,
+            "transcricao_video": "Texto 1",
+            "nicho": "Casa",
+            "sub_nicho": None,
+            "gatilho_mental": "Praticidade",
+            "gancho_3s": "Abertura 1",
+            "embedding_texto_hash": None,
+        },
+        {
+            "id": 702,
+            "transcricao_video": "Texto 2",
+            "nicho": "Gadgets",
+            "sub_nicho": None,
+            "gatilho_mental": "Curiosidade",
+            "gancho_3s": "Abertura 2",
+            "embedding_texto_hash": None,
+        },
+        {
+            "id": 703,
+            "transcricao_video": "Texto 3",
+            "nicho": "Moda",
+            "sub_nicho": None,
+            "gatilho_mental": "Prova Social",
+            "gancho_3s": "Abertura 3",
+            "embedding_texto_hash": None,
+        },
+    ]
+
+    cursor = MagicMock()
+    cursor.fetchone.return_value = {"total": 34}
+    cursor.fetchall.return_value = linhas
+    cursor.rowcount = 1
+    _pool(monkeypatch, cursor)
+
+    gerar = MagicMock()
+    monkeypatch.setattr(worker.cliente_ia.models, "generate_content", gerar)
+    monkeypatch.setattr(
+        worker,
+        "_embedding_em_cache",
+        lambda _h, oferta_id: [0.3] * 768 if oferta_id == 701 else None,
+    )
+    obter = MagicMock(return_value=[0.4] * 768)
+    monkeypatch.setattr(worker, "_obter_vetor_embedding", obter)
+
+    # 1) Dry-run: não grava, não chama API
+    dry = reprocesso.backfill_embeddings_concluidas(aplicar=False, lote=50)
+    assert dry["modo"] == "dry_run"
+    assert dry["total_sem_embedding"] == 34
+    assert dry["selecionadas"] == 3
+    assert dry["embeddings_em_cache"] == 1
+    assert dry["sem_cache"] == 2
+    assert dry["atualizadas"] == 0
+    obter.assert_not_called()
+    gerar.assert_not_called()
+    assert not any("UPDATE ofertas" in call.args[0] for call in cursor.execute.call_args_list)
+
+    # 2) Aplicar com sucesso: 701 vem do cache, 702 e 703 chamam _obter_vetor_embedding
+    cursor.execute.reset_mock()
+    aplicado = reprocesso.backfill_embeddings_concluidas(aplicar=True, lote=50)
+    assert aplicado["modo"] == "aplicar"
+    assert aplicado["atualizadas"] == 3
+    assert aplicado["embeddings_em_cache"] == 1
+    assert aplicado["embeddings_gerados"] == 2
+    assert aplicado["parou_por_429"] is False
+    assert obter.call_count == 2
+    gerar.assert_not_called()
+
+    # 3) Parada limpa em HTTP 429: 701 (cache) grava, 702 dá 429 e 703 não é chamada
+    cursor.execute.reset_mock()
+
+    class _RateLimitError(Exception):
+        code = 429
+
+    def _obter_429(oferta_id, _dados):
+        raise _RateLimitError(f"429 RESOURCE_EXHAUSTED na oferta {oferta_id}")
+
+    obter_429 = MagicMock(side_effect=_obter_429)
+    monkeypatch.setattr(worker, "_obter_vetor_embedding", obter_429)
+
+    parcial = reprocesso.backfill_embeddings_concluidas(aplicar=True, lote=50)
+    assert parcial["parou_por_429"] is True
+    assert parcial["atualizadas"] == 1
+    assert parcial["embeddings_em_cache"] == 1
+    assert parcial["embeddings_gerados"] == 0
+    assert obter_429.call_count == 1
+    updates = [call.args for call in cursor.execute.call_args_list if "UPDATE ofertas" in call.args[0]]
+    assert [params["id"] for _sql, params in updates] == [701]
+    gerar.assert_not_called()

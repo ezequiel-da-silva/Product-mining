@@ -975,3 +975,19 @@ def test_reprocesso_funil_descarta_evento_e_escolhe_as_melhores():
     assert plano["novos_scores"][2] == 55
     assert plano["novos_scores"][3] == 10
     assert plano["elegiveis"] == 1
+
+
+def test_lote_revisao_respeita_padrao_e_variavel_de_ambiente(monkeypatch):
+    from src import worker_qualification as wq
+
+    monkeypatch.delenv("LOTE_REVISAO_CONCLUIDAS", raising=False)
+    assert wq._lote_revisao() == 5
+
+    monkeypatch.setenv("LOTE_REVISAO_CONCLUIDAS", "3")
+    assert wq._lote_revisao() == 3
+
+    monkeypatch.setenv("LOTE_REVISAO_CONCLUIDAS", "0")
+    assert wq._lote_revisao() == 1
+
+    monkeypatch.setenv("LOTE_REVISAO_CONCLUIDAS", "invalido")
+    assert wq._lote_revisao() == 5

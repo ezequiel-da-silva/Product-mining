@@ -10,46 +10,21 @@ def _task_modules() -> list[str]:
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
-app = Celery(
-    "spy_pipeline",
-    broker=os.environ.get("REDIS_URL"),
-    include=_task_modules(),
-)
+def _flag_ativa(nome: str, padrao: bool = False) -> bool:
+    valor = os.environ.get(nome)
+    if valor is None:
+        return padrao
+    return valor.strip().lower() in {"1", "true", "yes", "on", "sim"}
 
-app.conf.update(
-    task_serializer="json",
-    accept_content=["json"],
-    result_serializer="json",
-    timezone="America/Sao_Paulo",
-    enable_utc=True,
-    task_routes={
-        "tasks.qualification.*": {"queue": "qualification_queue"},
-        "src.worker_ia.processar_anuncio_multimodal": {"queue": "ai_multimodal_queue"},
-        "src.worker_ia.reprocessar_falha_da_tabela": {"queue": "ai_multimodal_queue"},
-        "src.worker_ia.gerar_angulos_em_teste": {"queue": "ai_multimodal_queue"},
-        "tasks.lifecycle.expirar_ofertas_fracas": {"queue": "lifecycle_queue"},
-        "tasks.lifecycle.reprocessar_falhas_ia": {"queue": "lifecycle_queue"},
-        "tasks.lifecycle.alertar_dlq_ia": {"queue": "lifecycle_queue"},
-        "tasks.lifecycle.coletar_paridade_cambio": {"queue": "lifecycle_queue"},
-        "tasks.lifecycle.enviar_integracao_evento": {"queue": "lifecycle_queue"},
-        "tasks.lifecycle.manter_particoes_oferta_vetor": {"queue": "lifecycle_queue"},
-        "tasks.qualification.revisar_fornecedores": {"queue": "qualification_queue"},
-        "tasks.qualification.monitor_active_suppliers_task": {"queue": "qualification_queue"},
-        "src.worker_ia.avaliar_amostra": {"queue": "ai_multimodal_queue"},
-        "tasks.qualification.consultar_trends": {"queue": "trends_queue"},
-        "src.worker_ia.gerar_variacoes_copy": {"queue": "ai_multimodal_queue"},
-    },
-    beat_schedule={
+
+def _beat_schedule() -> dict:
+    agenda = {
         "expirar-ofertas-fracas": {
             "task": "tasks.lifecycle.expirar_ofertas_fracas",
             "schedule": crontab(hour=3, minute=0),
         },
         "revisar-concluidas": {
             "task": "tasks.qualification.revisar_concluidas",
-            "schedule": crontab(minute="*/2"),
-        },
-        "gerar-angulos-em-teste": {
-            "task": "src.worker_ia.gerar_angulos_em_teste",
             "schedule": crontab(minute="*/2"),
         },
         "reprocessar-falhas-ia": {
@@ -84,15 +59,53 @@ app.conf.update(
             "task": "src.worker_ia.avaliar_amostra",
             "schedule": crontab(minute="*/5"),
         },
-        "gerar-variacoes-copy": {
-            "task": "src.worker_ia.gerar_variacoes_copy",
-            "schedule": crontab(minute="*/15"),
-        },
         "consultar-trends": {
             "task": "tasks.qualification.consultar_trends",
             "schedule": crontab(minute="*/15"),
         },
+    }
+    if _flag_ativa("ATIVAR_TAREFAS_IA_SECUNDARIAS", padrao=False):
+        agenda["gerar-angulos-em-teste"] = {
+            "task": "src.worker_ia.gerar_angulos_em_teste",
+            "schedule": crontab(minute="*/2"),
+        }
+        agenda["gerar-variacoes-copy"] = {
+            "task": "src.worker_ia.gerar_variacoes_copy",
+            "schedule": crontab(minute="*/15"),
+        }
+    return agenda
+
+
+app = Celery(
+    "spy_pipeline",
+    broker=os.environ.get("REDIS_URL"),
+    include=_task_modules(),
+)
+
+app.conf.update(
+    task_serializer="json",
+    accept_content=["json"],
+    result_serializer="json",
+    timezone="America/Sao_Paulo",
+    enable_utc=True,
+    task_routes={
+        "tasks.qualification.*": {"queue": "qualification_queue"},
+        "src.worker_ia.processar_anuncio_multimodal": {"queue": "ai_multimodal_queue"},
+        "src.worker_ia.reprocessar_falha_da_tabela": {"queue": "ai_multimodal_queue"},
+        "src.worker_ia.gerar_angulos_em_teste": {"queue": "ai_multimodal_queue"},
+        "tasks.lifecycle.expirar_ofertas_fracas": {"queue": "lifecycle_queue"},
+        "tasks.lifecycle.reprocessar_falhas_ia": {"queue": "lifecycle_queue"},
+        "tasks.lifecycle.alertar_dlq_ia": {"queue": "lifecycle_queue"},
+        "tasks.lifecycle.coletar_paridade_cambio": {"queue": "lifecycle_queue"},
+        "tasks.lifecycle.enviar_integracao_evento": {"queue": "lifecycle_queue"},
+        "tasks.lifecycle.manter_particoes_oferta_vetor": {"queue": "lifecycle_queue"},
+        "tasks.qualification.revisar_fornecedores": {"queue": "qualification_queue"},
+        "tasks.qualification.monitor_active_suppliers_task": {"queue": "qualification_queue"},
+        "src.worker_ia.avaliar_amostra": {"queue": "ai_multimodal_queue"},
+        "tasks.qualification.consultar_trends": {"queue": "trends_queue"},
+        "src.worker_ia.gerar_variacoes_copy": {"queue": "ai_multimodal_queue"},
     },
+    beat_schedule=_beat_schedule(),
     worker_prefetch_multiplier=1,
     task_acks_late=True,
     task_reject_on_worker_lost=True,

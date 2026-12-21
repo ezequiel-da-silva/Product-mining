@@ -971,6 +971,18 @@ def avaliar_oferta(self, payload: dict):
 
 LOTE_REVISAO = 5
 LOTE_GRUPOS = 20
+
+
+def _lote_revisao() -> int:
+    bruto = os.environ.get("LOTE_REVISAO_CONCLUIDAS", "").strip()
+    if not bruto:
+        return LOTE_REVISAO
+    try:
+        return max(1, int(bruto))
+    except ValueError:
+        return LOTE_REVISAO
+
+
 SQL_DRENAR_PENDENTES = """
 SELECT id, url_video_r2, copy_texto, phash_criativo, phash_perceptual,
        falhas_ia, falhas_ia_em
@@ -995,9 +1007,10 @@ def revisar_concluidas():
                 vincular_grupo(conn, oferta_id)
         except Exception:
             logger.exception("Falha ao agrupar a oferta %s.", oferta_id)
+    lote = _lote_revisao()
     with get_pool().connection() as conn:
         with conn.cursor() as cur:
-            ausentes = listar_precos_ausentes(cur, LOTE_REVISAO)
+            ausentes = listar_precos_ausentes(cur, lote)
         conn.commit()
     lidos = 0
     for linha in ausentes:
@@ -1009,7 +1022,7 @@ def revisar_concluidas():
             logger.exception("Falha ao ler o preço da oferta %s.", linha.get("id"))
     with get_pool().connection() as conn:
         with conn.cursor() as cur:
-            sem_fornecedor = listar_sem_fornecedor(cur, LOTE_REVISAO)
+            sem_fornecedor = listar_sem_fornecedor(cur, lote)
         conn.commit()
     consultados = 0
     for linha in sem_fornecedor:

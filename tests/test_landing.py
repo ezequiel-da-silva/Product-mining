@@ -219,3 +219,40 @@ def test_buscar_preco_recusa_downgrade_https_para_http_em_redirect(monkeypatch):
 
     assert buscar_preco("https://loja.example/produto") is None
     assert aberturas == ["https://loja.example/produto"]
+
+
+def test_avaliar_destino_nao_conta_404_ou_dns_morto_como_bloqueio_egress(monkeypatch):
+    import src.landing as landing
+
+    resultados: list[bool] = []
+    monkeypatch.setattr("src.egress_pausa.pausa_ativa", lambda: False)
+    monkeypatch.setattr("src.egress_pausa.registrar_resultado", lambda bloqueou: resultados.append(bloqueou))
+
+    # 1) 404 não conta como bloqueio
+    monkeypatch.setattr(landing, "resolver_publico", lambda _host: ["1.1.1.1"])
+    resp_404 = MagicMock()
+    resp_404.is_redirect = False
+    resp_404.status_code = 404
+    resp_404.headers = {}
+    monkeypatch.setattr(landing, "_abrir_pagina", lambda *_args: resp_404)
+    leitura_404 = landing.avaliar_destino("https://loja.example/nao-existe")
+    assert leitura_404.origem == "ausente"
+    assert resultados[-1] is False
+
+    # 2) DNS morto não conta como bloqueio
+    monkeypatch.setattr(landing, "resolver_publico", lambda _host: [])
+    leitura_dns = landing.avaliar_destino("https://dominio-morto.example/produto")
+    assert leitura_dns.origem == "ausente"
+    assert resultados[-1] is False
+
+    # 3) 403 e 429 contam como bloqueio real
+    monkeypatch.setattr(landing, "resolver_publico", lambda _host: ["1.1.1.1"])
+    for codigo in (403, 429):
+        resp = MagicMock()
+        resp.is_redirect = False
+        resp.status_code = codigo
+        resp.headers = {}
+        monkeypatch.setattr(landing, "_abrir_pagina", lambda *_args, r=resp: r)
+        leitura = landing.avaliar_destino("https://loja.example/bloqueada")
+        assert leitura.origem == "bloqueado"
+        assert resultados[-1] is True
