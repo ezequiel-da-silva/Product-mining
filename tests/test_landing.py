@@ -189,3 +189,33 @@ def test_aplicar_preco_lido_sem_pagina_nao_apaga_o_preco_da_fala(monkeypatch):
     assert params == {"id": 8, "origem": "ausente"}
     assert "preco_oferta_estimado" not in consulta
     assert "preco_pagina_consultado_em = CURRENT_TIMESTAMP" in consulta
+
+
+def test_buscar_preco_recusa_http_sem_tls(monkeypatch):
+    import src.landing as landing
+
+    monkeypatch.setattr(landing, "resolver_publico", lambda _host: ["1.1.1.1"])
+    abrir = MagicMock()
+    monkeypatch.setattr(landing, "_abrir_pagina", abrir)
+
+    assert buscar_preco("http://loja.example/produto") is None
+    abrir.assert_not_called()
+
+
+def test_buscar_preco_recusa_downgrade_https_para_http_em_redirect(monkeypatch):
+    import src.landing as landing
+
+    aberturas: list[str] = []
+
+    def fake_abrir(url, _hostname, _ip, _tentativa=0):
+        aberturas.append(url)
+        resposta = MagicMock()
+        resposta.is_redirect = True
+        resposta.headers = {"Location": "http://loja.example/produto"}
+        return resposta
+
+    monkeypatch.setattr(landing, "resolver_publico", lambda _host: ["1.1.1.1"])
+    monkeypatch.setattr(landing, "_abrir_pagina", fake_abrir)
+
+    assert buscar_preco("https://loja.example/produto") is None
+    assert aberturas == ["https://loja.example/produto"]

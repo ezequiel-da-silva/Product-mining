@@ -24,6 +24,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - [%(levelname)s] - 
 logger = logging.getLogger(__name__)
 
 pool_db: ConnectionPool | None = None
+TAMANHO_LOTE_EXPIRACAO = 50
 _CHAVE_VIDEO = re.compile(r"(?:^|/)(videos/[A-Za-z0-9_-]+\.mp4)$")
 _CHAVE_REVIEW = re.compile(r"^reviews/\d+/[a-f0-9]{32}\.webp$")
 _CHAVES_R2 = (
@@ -53,7 +54,7 @@ WHERE alvo.id = aplicado.id
 """
 
 OFERTAS_FRACAS_SQL = """
-SELECT id, url_video_r2
+SELECT id, url_video_r2, provas_sociais
 FROM ofertas
 WHERE score < 40
   AND data_ultima_captura < NOW() - INTERVAL '30 days'
@@ -64,7 +65,7 @@ WHERE score < 40
     OR processamento_iniciado_em < NOW() - INTERVAL '2 hours'
   )
 ORDER BY data_ultima_captura, id
-LIMIT 100
+LIMIT %s
 """
 
 OFERTA_ELEGIVEL_TRAVADA_SQL = """
@@ -132,10 +133,11 @@ def _aplicar_fadiga() -> None:
         conn.commit()
 
 
-def _ofertas_fracas() -> list[dict]:
+def _ofertas_fracas(limite: int = TAMANHO_LOTE_EXPIRACAO) -> list[dict]:
+    tamanho = max(1, int(limite))
     with get_pool().connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(OFERTAS_FRACAS_SQL)
+            cur.execute(OFERTAS_FRACAS_SQL, (tamanho,))
             ofertas = cur.fetchall()
             conn.commit()
             return ofertas
@@ -177,8 +179,30 @@ def _apagar_objeto(cliente, chave: str) -> bool:
         return False
 
 
+def _apagar_chaves_r2(cliente, chaves: list[str], oferta_id: int) -> None:
+    """Remove chaves no R2 fora de qualquer transação Postgres, tolerando falha por chave."""
+    if not chaves:
+        return
+    if cliente is None:
+        cliente = _criar_cliente_r2()
+    for chave in chaves:
+        try:
+            removido = _apagar_objeto(cliente, chave)
+        except Exception as error:
+            logger.warning("Erro inesperado ao apagar objeto %s da oferta %s: %s", chave, oferta_id, error)
+            continue
+        if not removido:
+            logger.warning(
+                "Objeto R2 %s da oferta %s não foi removido após commit no Postgres.",
+                chave,
+                oferta_id,
+            )
+
+
 def _expirar_uma(oferta: dict, cliente) -> bool:
     oferta_id = oferta["id"]
+    chaves_para_apagar: list[str] = []
+
     with get_pool().connection() as conn:
         with conn.cursor() as cur:
             cur.execute(OFERTA_ELEGIVEL_TRAVADA_SQL, (oferta_id,))
@@ -206,24 +230,20 @@ def _expirar_uma(oferta: dict, cliente) -> bool:
                         logger.warning("Oferta %s mantida: URL de vídeo sem chave videos/<id>.mp4.", oferta_id)
                         conn.rollback()
                         return False
-                    if not _apagar_objeto(cliente, chave):
-                        logger.warning("Oferta %s mantida: falha ao apagar o objeto %s.", oferta_id, chave)
-                        conn.rollback()
-                        return False
+                    chaves_para_apagar.append(chave)
 
             for chave_review in _chaves_review(oferta_travada.get("provas_sociais")):
                 if _review_compartilhada(cur, oferta_id, chave_review):
                     continue
-                if not _apagar_objeto(cliente, chave_review):
-                    logger.warning("Oferta %s mantida: falha ao apagar a review %s.", oferta_id, chave_review)
-                    conn.rollback()
-                    return False
+                if chave_review not in chaves_para_apagar:
+                    chaves_para_apagar.append(chave_review)
 
             cur.execute("DELETE FROM ofertas WHERE id = %s", (oferta_id,))
             removida = cur.rowcount == 1
             conn.commit()
 
     if removida:
+        _apagar_chaves_r2(cliente, chaves_para_apagar, oferta_id)
         logger.info("Oferta %s expirada.", oferta_id)
     return removida
 
@@ -265,16 +285,17 @@ def _review_compartilhada(cur, oferta_id: int, chave: str) -> bool:
 
 
 @app.task(name="tasks.lifecycle.expirar_ofertas_fracas")
-def expirar_ofertas_fracas() -> dict:
-    """Aplica a fadiga e esvazia o critério de limpeza, em lotes, sem parar na primeira centena."""
+def expirar_ofertas_fracas(limite_lote: int = TAMANHO_LOTE_EXPIRACAO) -> dict:
+    """Aplica a fadiga e expira ofertas em lotes curtos, com remoção R2 fora da transação SQL."""
     _aplicar_fadiga()
     cliente = None
     removidas = 0
+    tamanho = max(1, int(limite_lote))
     while True:
-        ofertas = _ofertas_fracas()
+        ofertas = _ofertas_fracas(tamanho)
         if not ofertas:
             break
-        if cliente is None and any(item.get("url_video_r2") for item in ofertas):
+        if cliente is None and any(item.get("url_video_r2") or item.get("provas_sociais") for item in ofertas):
             cliente = _criar_cliente_r2()
         neste_lote = sum(_expirar_uma(oferta, cliente) for oferta in ofertas)
         removidas += neste_lote

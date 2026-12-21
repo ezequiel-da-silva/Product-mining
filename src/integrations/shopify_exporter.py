@@ -9,6 +9,7 @@ import re
 import time
 from decimal import Decimal
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 import requests
 from core.secrets import ler_segredo
@@ -27,11 +28,34 @@ def get_shopify_api_version() -> str:
     return os.environ.get("SHOPIFY_ADMIN_API_VERSION", "").strip() or DEFAULT_SHOPIFY_API_VERSION
 
 
+def normalizar_dominio_shopify(bruto: str) -> str:
+    """Aceita só domínio *.myshopify.com (nu ou https://), sem userinfo, porta nem path."""
+    texto = (bruto or "").strip()
+    if not texto:
+        return ""
+    if "://" in texto:
+        parsed = urlsplit(texto)
+        if parsed.scheme.lower() != "https":
+            return ""
+    else:
+        parsed = urlsplit(f"https://{texto}")
+    if parsed.username is not None or parsed.password is not None:
+        return ""
+    try:
+        if parsed.port is not None:
+            return ""
+    except ValueError:
+        return ""
+    if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+        return ""
+    host = (parsed.hostname or "").lower()
+    return host if _DOMINIO_SHOPIFY.fullmatch(host) else ""
+
+
 def resolve_shopify_store_domain() -> str:
     """Prefere SHOPIFY_STORE_DOMAIN e cai em LOJA_SHOPIFY_DOMINIO. Só aceita *.myshopify.com."""
     bruto = ler_segredo("SHOPIFY_STORE_DOMAIN").strip() or ler_segredo("LOJA_SHOPIFY_DOMINIO").strip()
-    nome = bruto.removeprefix("https://").removeprefix("http://").strip("/").lower()
-    return nome if _DOMINIO_SHOPIFY.fullmatch(nome) else ""
+    return normalizar_dominio_shopify(bruto)
 
 
 def _token_estatico() -> str:
@@ -71,8 +95,8 @@ def resolve_shopify_admin_token(
     if not client_id or not client_secret:
         raise ShopifyExportError("Configure SHOPIFY_ADMIN_TOKEN ou o par SHOPIFY_CLIENT_ID + SHOPIFY_API_SECRET_KEY.")
 
-    dominio = shop_domain.strip().rstrip("/").lower()
-    if not _DOMINIO_SHOPIFY.fullmatch(dominio):
+    dominio = normalizar_dominio_shopify(shop_domain)
+    if not dominio:
         # O segredo só sai para um domínio *.myshopify.com.
         raise ShopifyExportError("Domínio da loja inválido: use o formato nome.myshopify.com.")
 
@@ -119,6 +143,19 @@ mutation ProductCreate($input: ProductInput!, $media: [CreateMediaInput!]) {
     userErrors {
       field
       message
+    }
+  }
+}
+"""
+
+QUERY_PRODUCT_VARIANTS = """
+query ProductVariants($id: ID!) {
+  product(id: $id) {
+    id
+    variants(first: 1) {
+      nodes {
+        id
+      }
     }
   }
 }
@@ -237,8 +274,11 @@ class ShopifyGraphQLExporter:
         renovar_token: Callable[[], str] | None = None,
     ) -> None:
         resolved_version = (api_version or "").strip() or get_shopify_api_version()
+        dominio = normalizar_dominio_shopify(shop_domain)
+        if not dominio:
+            raise ShopifyExportError("Domínio da loja inválido: use o formato nome.myshopify.com.")
         self.api_version = resolved_version
-        self._endpoint = f"https://{shop_domain.strip().rstrip('/')}/admin/api/{resolved_version}/graphql.json"
+        self._endpoint = f"https://{dominio}/admin/api/{resolved_version}/graphql.json"
         self._headers = {
             "X-Shopify-Access-Token": admin_token.strip(),
             "Content-Type": "application/json",
@@ -289,26 +329,42 @@ class ShopifyGraphQLExporter:
             raise ShopifyExportError(f"Shopify GraphQL errors: {body['errors']}")
         return body["data"]
 
-    def export_draft_product(self, payload: ShopifyExportPayload) -> str:
-        media = [{"originalSource": url, "mediaContentType": "IMAGE"} for url in payload.image_urls[:8]]
-        created = self._graphql(
-            MUTATION_PRODUCT_CREATE,
-            {
-                "input": {
-                    "title": payload.title,
-                    "descriptionHtml": _escape_description_html(payload.description_html),
-                    "status": "DRAFT",
+    def export_draft_product(
+        self,
+        payload: ShopifyExportPayload,
+        *,
+        existing_product_id: str | None = None,
+        on_product_created: Callable[[str], None] | None = None,
+    ) -> str:
+        if existing_product_id:
+            product_id = existing_product_id
+            existente = self._graphql(QUERY_PRODUCT_VARIANTS, {"id": product_id}).get("product")
+            if not isinstance(existente, dict):
+                raise ShopifyExportError(f"Produto Shopify não encontrado para retomada: {product_id}")
+            variants = existente.get("variants", {}).get("nodes", [])
+        else:
+            media = [{"originalSource": url, "mediaContentType": "IMAGE"} for url in payload.image_urls[:8]]
+            created = self._graphql(
+                MUTATION_PRODUCT_CREATE,
+                {
+                    "input": {
+                        "title": payload.title,
+                        "descriptionHtml": _escape_description_html(payload.description_html),
+                        "status": "DRAFT",
+                    },
+                    "media": media or None,
                 },
-                "media": media or None,
-            },
-        )["productCreate"]
+            )["productCreate"]
 
-        if created.get("userErrors"):
-            raise ShopifyExportError(f"productCreate userErrors: {created['userErrors']}")
+            if created.get("userErrors"):
+                raise ShopifyExportError(f"productCreate userErrors: {created['userErrors']}")
 
-        product = created["product"]
-        product_id: str = product["id"]
-        variants = product.get("variants", {}).get("nodes", [])
+            product = created["product"]
+            product_id = product["id"]
+            if on_product_created is not None:
+                on_product_created(product_id)
+            variants = product.get("variants", {}).get("nodes", [])
+
         if variants:
             variant_update = self._graphql(
                 MUTATION_VARIANT_UPDATE,

@@ -11,10 +11,12 @@ from src.lifecycle import (  # noqa: E402
     OFERTA_ELEGIVEL_TRAVADA_SQL,
     OFERTAS_FRACAS_SQL,
     SQL_APLICAR_FADIGA,
+    TAMANHO_LOTE_EXPIRACAO,
     _apagar_objeto,
     _aplicar_fadiga,
     _chave_objeto_r2,
     _expirar_uma,
+    _ofertas_fracas,
     expirar_ofertas_fracas,
 )
 
@@ -33,7 +35,8 @@ def test_selecao_limita_ofertas_fracas_e_antigas():
     assert "score < 40" in consulta
     assert "INTERVAL '30 days'" in consulta
     assert "status_qualificacao <> 'processando_ia'" in consulta
-    assert "LIMIT 100" in consulta
+    assert "LIMIT %s" in consulta
+    assert TAMANHO_LOTE_EXPIRACAO > 0
 
 
 def _pool_com_cursor(monkeypatch, cursor):
@@ -78,20 +81,105 @@ def test_url_compartilhada_preserva_o_arquivo(monkeypatch):
     conexao.commit.assert_called_once()
 
 
-def test_falha_no_r2_mantem_a_linha(monkeypatch):
+def test_commit_no_postgres_ocorre_antes_de_qualquer_delete_no_r2(monkeypatch):
+    ordem: list[str] = []
+    chave_review = "reviews/8/" + "a" * 32 + ".webp"
     cursor = MagicMock()
     cursor.fetchone.side_effect = [
-        {"id": 8, "url_video_r2": "https://cdn.example/videos/ad-8.mp4"},
-        None,
+        {
+            "id": 8,
+            "url_video_r2": "https://cdn.example/videos/ad-8.mp4",
+            "provas_sociais": [{"foto_url": chave_review}],
+        },
+        None,  # vídeo não compartilhado
+        None,  # review não compartilhada
     ]
+    cursor.rowcount = 1
     conexao = _pool_com_cursor(monkeypatch, cursor)
-    monkeypatch.setattr("src.lifecycle._apagar_objeto", lambda *_args: False)
 
-    resultado = _expirar_uma({"id": 8}, MagicMock())
+    def registrar_execute(sql, _params=None):
+        if "DELETE FROM ofertas" in sql:
+            ordem.append("sql:delete")
 
-    assert resultado is False
-    conexao.rollback.assert_called_once()
-    assert not any("DELETE FROM ofertas" in call.args[0] for call in cursor.execute.call_args_list)
+    cursor.execute.side_effect = registrar_execute
+    conexao.commit.side_effect = lambda: ordem.append("db:commit")
+
+    def registrar_r2(_cliente, chave):
+        ordem.append(f"r2:delete:{chave}")
+        return True
+
+    monkeypatch.setattr("src.lifecycle._apagar_objeto", registrar_r2)
+
+    assert _expirar_uma({"id": 8}, MagicMock()) is True
+    assert ordem == [
+        "sql:delete",
+        "db:commit",
+        "r2:delete:videos/ad-8.mp4",
+        f"r2:delete:{chave_review}",
+    ]
+    conexao.rollback.assert_not_called()
+
+
+def test_falha_no_r2_nao_reverte_postgres_nem_impede_demais_chaves(monkeypatch):
+    review_1 = "reviews/9/" + "b" * 32 + ".webp"
+    review_2 = "reviews/9/" + "c" * 32 + ".webp"
+    cursor = MagicMock()
+    cursor.fetchone.side_effect = [
+        {
+            "id": 9,
+            "url_video_r2": "https://cdn.example/videos/ad-9.mp4",
+            "provas_sociais": [{"foto_url": review_1}, {"foto_url": review_2}],
+        },
+        None,  # vídeo não compartilhado
+        None,  # review 1 não compartilhada
+        None,  # review 2 não compartilhada
+    ]
+    cursor.rowcount = 1
+    conexao = _pool_com_cursor(monkeypatch, cursor)
+
+    chaves_tentadas: list[str] = []
+
+    def apagar_com_falha(_cliente, chave):
+        chaves_tentadas.append(chave)
+        if chave == "videos/ad-9.mp4":
+            return False
+        if chave == review_1:
+            raise RuntimeError("timeout R2")
+        return True
+
+    monkeypatch.setattr("src.lifecycle._apagar_objeto", apagar_com_falha)
+
+    assert _expirar_uma({"id": 9}, MagicMock()) is True
+    assert chaves_tentadas == ["videos/ad-9.mp4", review_1, review_2]
+    conexao.commit.assert_called_once()
+    conexao.rollback.assert_not_called()
+
+
+def test_expiracao_respeita_limite_de_lote_configurado(monkeypatch):
+    import src.lifecycle as lifecycle
+
+    cursor = MagicMock()
+    cursor.fetchall.return_value = [{"id": 1}]
+    conexao = _pool_com_cursor(monkeypatch, cursor)
+
+    assert _ofertas_fracas(limite=15) == [{"id": 1}]
+    consulta, params = cursor.execute.call_args.args
+    assert consulta == OFERTAS_FRACAS_SQL
+    assert params == (15,)
+    conexao.commit.assert_called_once()
+
+    limites_vistos: list[int] = []
+
+    def fake_ofertas(limite=TAMANHO_LOTE_EXPIRACAO):
+        limites_vistos.append(limite)
+        return [] if len(limites_vistos) > 1 else [{"id": 10}, {"id": 11}]
+
+    monkeypatch.setattr(lifecycle, "_aplicar_fadiga", MagicMock())
+    monkeypatch.setattr(lifecycle, "_ofertas_fracas", fake_ofertas)
+    monkeypatch.setattr(lifecycle, "_expirar_uma", lambda *_args: True)
+
+    assert expirar_ofertas_fracas(limite_lote=15) == {"status": "expired", "removidas": 2}
+    assert limites_vistos == [15, 15]
 
 
 def test_migracao_003_higieniza_antes_das_constraints():
@@ -137,7 +225,7 @@ def test_expiracao_esvazia_o_criterio_e_para_sem_progresso(monkeypatch):
 
     lotes = [[{"id": 1}, {"id": 2}], [{"id": 3, "url_video_r2": "https://cdn/videos/a.mp4"}], []]
     monkeypatch.setattr(lifecycle, "_aplicar_fadiga", MagicMock())
-    monkeypatch.setattr(lifecycle, "_ofertas_fracas", lambda: lotes.pop(0) if lotes else [{"id": 9}])
+    monkeypatch.setattr(lifecycle, "_ofertas_fracas", lambda *_args: lotes.pop(0) if lotes else [{"id": 9}])
     monkeypatch.setattr(lifecycle, "_expirar_uma", lambda *_args: True)
     cliente = MagicMock()
     monkeypatch.setattr(lifecycle, "_criar_cliente_r2", lambda: cliente)
@@ -145,7 +233,7 @@ def test_expiracao_esvazia_o_criterio_e_para_sem_progresso(monkeypatch):
     assert expirar_ofertas_fracas() == {"status": "expired", "removidas": 3}
 
     travados = [{"id": 4}]
-    monkeypatch.setattr(lifecycle, "_ofertas_fracas", lambda: travados)
+    monkeypatch.setattr(lifecycle, "_ofertas_fracas", lambda *_args: travados)
     monkeypatch.setattr(lifecycle, "_expirar_uma", lambda *_args: False)
 
     assert expirar_ofertas_fracas() == {"status": "expired", "removidas": 0}

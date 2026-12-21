@@ -1,10 +1,8 @@
 import hashlib
-import ipaddress
 import json
 import logging
 import os
 import re
-import socket
 import sys
 import unicodedata
 from datetime import datetime, timedelta, timezone
@@ -22,6 +20,7 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from core.celery_app import app  # noqa: E402
+from core.http_seguro import abrir_requisicao_fixada, resolver_publico  # noqa: E402
 from core.pontuacao import (  # noqa: E402
     BONUS_ANALISE_IA,
     DESPACHO_IMEDIATO,
@@ -295,26 +294,6 @@ def _host_video_permitido(video_url: str) -> bool:
     return any(hostname == suffix or hostname.endswith(f".{suffix}") for suffix in VIDEO_HOST_SUFFIXES)
 
 
-def _endereco_publico(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    mapped = getattr(ip, "ipv4_mapped", None)
-    if mapped is not None:
-        ip = mapped
-    return bool(ip.is_global)
-
-
-def _rejeitar_ip_nao_publico(hostname: str) -> None:
-    try:
-        infos = socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)
-    except socket.gaierror as exc:
-        raise ValueError("Não foi possível resolver o host do vídeo.") from exc
-    if not infos:
-        raise ValueError("Não foi possível resolver o host do vídeo.")
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if not _endereco_publico(ip):
-            raise ValueError("O host do vídeo resolve para um endereço não público.")
-
-
 def _url_video_existente(client, bucket: str, object_key: str) -> str | None:
     try:
         client.head_object(Bucket=bucket, Key=object_key)
@@ -331,12 +310,17 @@ def _abrir_stream_video(video_url: str):
     for _ in range(6):
         if not _host_video_permitido(current_url):
             raise ValueError("A URL ou o redirecionamento do vídeo não é permitido.")
-        _rejeitar_ip_nao_publico(urlsplit(current_url).hostname or "")
-        response = requests.get(
+        hostname = urlsplit(current_url).hostname or ""
+        ips = resolver_publico(hostname)
+        if not ips:
+            raise ValueError("O host do vídeo resolve para um endereço não público ou não pôde ser resolvido.")
+        response = abrir_requisicao_fixada(
             current_url,
-            stream=True,
+            hostname,
+            ips[0],
             timeout=(10, 60),
-            allow_redirects=False,
+            stream=True,
+            somente_https=True,
         )
         if response.is_redirect:
             location = response.headers.get("Location")
@@ -345,7 +329,11 @@ def _abrir_stream_video(video_url: str):
                 raise ValueError("Redirecionamento de vídeo sem cabeçalho Location.")
             current_url = urljoin(current_url, location)
             continue
-        response.raise_for_status()
+        try:
+            response.raise_for_status()
+        except Exception:
+            response.close()
+            raise
         return response
     raise ValueError("O vídeo excedeu o limite de redirecionamentos permitidos.")
 
@@ -439,6 +427,71 @@ def _enviar_stream_multipart(
         coletor.encerrar()
 
 
+def _hashes_video_existente(existing_url: str) -> tuple[str | None, str | None]:
+    """Reaproveita phash_criativo e phash_perceptual já persistidos para o mesmo vídeo no R2."""
+    if pool_db is None and not os.environ.get("POSTGRES_URL"):
+        return None, None
+    try:
+        with get_pool().connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT phash_criativo, phash_perceptual::text AS phash_perceptual
+                    FROM ofertas
+                    WHERE url_video_r2 = %(url)s
+                      AND (phash_criativo IS NOT NULL OR phash_perceptual IS NOT NULL)
+                    ORDER BY (phash_perceptual IS NOT NULL) DESC, id ASC
+                    LIMIT 1
+                    """,
+                    {"url": existing_url},
+                )
+                row = cur.fetchone()
+                conn.commit()
+    except Exception as error:
+        logger.warning("Falha ao consultar hashes persistidos para %s: %s", existing_url, error)
+        return None, None
+    if not row:
+        return None, None
+    return row.get("phash_criativo"), row.get("phash_perceptual")
+
+
+def _calcular_hashes_stream(
+    response,
+    coletor: ColetorVisao | None = None,
+) -> tuple[str, str | None]:
+    """Calcula SHA-256 e pHash visual a partir do stream local sem reenviar ao R2."""
+    content_length = response.headers.get("Content-Length")
+    if content_length and int(content_length) > MAX_VIDEO_BYTES:
+        raise ValueError("Vídeo excede o limite de 250 MB.")
+
+    response.raw.decode_content = True
+    digest = hashlib.sha256()
+    captura = CapturaQuadro()
+    if coletor is None:
+        coletor = ColetorVisao()
+    bytes_read = 0
+
+    try:
+        for chunk in response.iter_content(chunk_size=1024 * 1024):
+            if not chunk:
+                continue
+            digest.update(chunk)
+            captura.escrever(chunk)
+            coletor.escrever(chunk)
+            bytes_read += len(chunk)
+            if bytes_read > MAX_VIDEO_BYTES:
+                raise ValueError("Vídeo excede o limite de 250 MB.")
+
+        if bytes_read == 0:
+            raise ValueError("A resposta de vídeo está vazia.")
+
+        coletor.fechar()
+        return digest.hexdigest(), captura.fechar()
+    finally:
+        captura.encerrar()
+        coletor.encerrar()
+
+
 def _upload_video_r2(
     video_url: str | None,
     ad_id: object,
@@ -464,7 +517,19 @@ def _upload_video_r2(
         client = _criar_cliente_r2()
         existing_url = _url_video_existente(client, bucket, object_key)
         if existing_url:
-            return existing_url, None, None
+            phash_db, visual_db = _hashes_video_existente(existing_url)
+            if phash_db and visual_db:
+                return existing_url, phash_db, visual_db
+            coletor = ColetorVisao()
+            try:
+                with _abrir_stream_video(video_url) as response:
+                    digest, visual = _calcular_hashes_stream(response, coletor)
+                if extras is not None:
+                    extras["visao"] = coletor.resultado
+                return existing_url, digest or phash_db, visual or visual_db
+            except (requests.RequestException, ValueError) as error:
+                logger.warning("Falha ao calcular pHash do vídeo já existente %s: %s", object_key, error)
+                return existing_url, phash_db, visual_db
 
         coletor = ColetorVisao()
         with _abrir_stream_video(video_url) as response:
@@ -801,9 +866,9 @@ def avaliar_oferta(self, payload: dict):
         return {"status": "missing_destination"}
     campos["url_destino"] = destination.strip()
     parsed_destination = urlsplit(campos["url_destino"])
-    if parsed_destination.scheme not in {"http", "https"} or not parsed_destination.hostname:
+    if parsed_destination.scheme != "https" or not parsed_destination.hostname:
         logger.warning(
-            "Anúncio %s ignorado: URL de destino inválida.",
+            "Anúncio %s ignorado: URL de destino inválida ou sem HTTPS.",
             campos.get("ad_id"),
         )
         return {"status": "invalid_destination"}

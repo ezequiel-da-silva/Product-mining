@@ -807,3 +807,94 @@ def test_texto_funil_pendentes_explica_lista_vazia_e_some_quando_ha_concluidas()
     assert texto_funil_pendentes(faixas, 500) is None
     assert texto_funil_pendentes({"prontas": 0, "medias": 0, "baixas": 0, "total": 0}, 0) is None
     assert texto_funil_pendentes(None, 0) is None
+
+
+def test_dashboard_usa_conexoes_curtas_sem_autocommit_nem_cache_global(monkeypatch):
+    import src.dashboard as dashboard
+
+    assert not hasattr(dashboard, "init_connection")
+
+    criadas: list[MagicMock] = []
+    chamadas_kwargs: list[dict] = []
+
+    def fake_connect(_url, **kwargs):
+        chamadas_kwargs.append(kwargs)
+        conn = MagicMock()
+        conn.closed = False
+        criadas.append(conn)
+        return conn
+
+    monkeypatch.setenv("POSTGRES_URL", "postgresql://readonly:pass@postgres:5432/mineracao_fb")
+    monkeypatch.setattr(dashboard.psycopg, "connect", fake_connect)
+
+    with dashboard.abrir_conexao() as c1:
+        pass
+    with dashboard.abrir_conexao() as c2:
+        pass
+
+    assert c1 is not c2
+    assert len(criadas) == 2
+    assert all(kw["autocommit"] is False for kw in chamadas_kwargs)
+    assert all(kw["prepare_threshold"] is None for kw in chamadas_kwargs)
+    c1.close.assert_called_once()
+    c2.close.assert_called_once()
+
+    with pytest.raises(RuntimeError, match="falha"):
+        with dashboard.abrir_conexao() as c3:
+            raise RuntimeError("falha")
+
+    c3.rollback.assert_called()
+    c3.close.assert_called_once()
+
+
+def test_definir_triagem_executa_delete_e_insert_em_transacao_unica():
+    import src.dashboard as dashboard
+
+    cursor = MagicMock()
+    cursor.rowcount = 0
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cursor
+
+    dashboard._definir_triagem(conn, 42, "estrelada")
+
+    assert cursor.execute.call_count == 3
+    assert "DELETE FROM triagem_oferta" in cursor.execute.call_args_list[0].args[0]
+    assert "INSERT INTO triagem_oferta" in cursor.execute.call_args_list[1].args[0]
+    assert "INSERT INTO integracao_evento" in cursor.execute.call_args_list[2].args[0]
+    conn.commit.assert_called_once()
+    conn.rollback.assert_not_called()
+
+    # Se o INSERT falhar após o DELETE, faz rollback e nunca faz commit
+    cursor_erro = MagicMock()
+    cursor_erro.rowcount = 0
+    cursor_erro.execute.side_effect = [None, RuntimeError("falha no insert")]
+    conn_erro = MagicMock()
+    conn_erro.cursor.return_value.__enter__.return_value = cursor_erro
+
+    with pytest.raises(RuntimeError, match="falha no insert"):
+        dashboard._definir_triagem(conn_erro, 42, "estrelada")
+
+    conn_erro.commit.assert_not_called()
+    conn_erro.rollback.assert_called_once()
+
+
+def test_solicitar_exportacao_shopify_faz_commit_e_rollback_em_erro():
+    import src.dashboard as dashboard
+
+    cursor = MagicMock()
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cursor
+
+    dashboard.solicitar_exportacao_shopify(conn, 77)
+    conn.commit.assert_called_once()
+    conn.rollback.assert_not_called()
+
+    cursor_erro = MagicMock()
+    cursor_erro.execute.side_effect = RuntimeError("erro banco")
+    conn_erro = MagicMock()
+    conn_erro.cursor.return_value.__enter__.return_value = cursor_erro
+
+    with pytest.raises(RuntimeError, match="erro banco"):
+        dashboard.solicitar_exportacao_shopify(conn_erro, 77)
+    conn_erro.commit.assert_not_called()
+    conn_erro.rollback.assert_called_once()

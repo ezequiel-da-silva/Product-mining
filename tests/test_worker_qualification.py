@@ -213,13 +213,11 @@ def test_host_video_exige_https_e_cdn_meta():
 def test_video_meta_rejeita_ip_privado(monkeypatch):
     import socket
 
-    import src.worker_qualification as worker
-
     def _dns(*_args, **_kwargs):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.1", 443))]
 
-    monkeypatch.setattr(worker.socket, "getaddrinfo", _dns)
-    with patch("src.worker_qualification.requests.get") as get_video:
+    monkeypatch.setattr(socket, "getaddrinfo", _dns)
+    with patch("src.worker_qualification.abrir_requisicao_fixada") as get_video:
         with pytest.raises(ValueError, match="não público"):
             _abrir_stream_video("https://scontent.fbcdn.net/video.mp4")
 
@@ -229,8 +227,6 @@ def test_video_meta_rejeita_ip_privado(monkeypatch):
 def test_video_redirect_para_host_nao_permitido_nao_e_seguido(monkeypatch):
     import socket
 
-    import src.worker_qualification as worker
-
     redirect = MagicMock()
     redirect.is_redirect = True
     redirect.headers = {"Location": "http://127.0.0.1/private"}
@@ -238,13 +234,155 @@ def test_video_redirect_para_host_nao_permitido_nao_e_seguido(monkeypatch):
     def _dns(*_args, **_kwargs):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", 443))]
 
-    monkeypatch.setattr(worker.socket, "getaddrinfo", _dns)
-    with patch("src.worker_qualification.requests.get", return_value=redirect) as get_video:
+    monkeypatch.setattr(socket, "getaddrinfo", _dns)
+    with patch("src.worker_qualification.abrir_requisicao_fixada", return_value=redirect) as get_video:
         with pytest.raises(ValueError, match="não é permitido"):
             _abrir_stream_video("https://scontent.fbcdn.net/video.mp4")
 
     get_video.assert_called_once()
     redirect.close.assert_called_once()
+
+
+def test_video_download_usa_ip_pinning_sem_segunda_resolucao_dns(monkeypatch):
+    import socket
+
+    import requests
+    import urllib3.util.connection as conexao_urllib
+
+    consultas: list[str] = []
+
+    def _dns(host, _port, *_args, **_kwargs):
+        consultas.append(host)
+        if host == "scontent.fbcdn.net":
+            ip = "1.1.1.1" if consultas.count("scontent.fbcdn.net") == 1 else "169.254.169.254"
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0))]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (host, 0))]
+
+    destinos: list[str] = []
+
+    def _criar(address, *_args, **_kwargs):
+        destinos.append(address[0])
+        raise OSError("sem rede")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _dns)
+    monkeypatch.setattr(conexao_urllib, "create_connection", _criar)
+
+    with pytest.raises(requests.RequestException):
+        _abrir_stream_video("https://scontent.fbcdn.net/video.mp4")
+
+    assert destinos == ["1.1.1.1"]
+    assert consultas.count("scontent.fbcdn.net") == 1
+
+
+def test_video_download_rejeita_dominio_fora_da_allowlist_e_ip_privado_fbsbx(monkeypatch):
+    import socket
+
+    with patch("src.worker_qualification.resolver_publico") as resolver:
+        with pytest.raises(ValueError, match="não é permitido"):
+            _abrir_stream_video("https://cdn.atacante.example/video.mp4")
+    resolver.assert_not_called()
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.10", 443))],
+    )
+    with patch("src.worker_qualification.abrir_requisicao_fixada") as get_video:
+        with pytest.raises(ValueError, match="não público"):
+            _abrir_stream_video("https://video.fbsbx.com/clip.mp4")
+    get_video.assert_not_called()
+
+
+def test_avaliar_oferta_recusa_url_destino_http():
+    from src.worker_qualification import avaliar_oferta
+
+    resultado = avaliar_oferta.run(
+        {
+            "ad_id": "ad-http-1",
+            "snapshot": {"link_url": "http://loja.example/produto"},
+        }
+    )
+    assert resultado == {"status": "invalid_destination"}
+
+
+def test_video_existente_no_r2_calcula_phash_sem_reupload_e_deduplica(monkeypatch):
+    import hashlib
+
+    import src.worker_qualification as worker
+
+    for key, val in {
+        "CLOUDFLARE_R2_ACCOUNT_ID": "acc",
+        "CLOUDFLARE_R2_ACCESS_KEY": "key",
+        "CLOUDFLARE_R2_SECRET_KEY": "sec",
+        "CLOUDFLARE_R2_BUCKET": "bucket-test",
+    }.items():
+        monkeypatch.setenv(key, val)
+
+    payload_bytes = b"conteudo-video-mp4-teste"
+    expected_sha256 = hashlib.sha256(payload_bytes).hexdigest()
+    expected_visual = "1010" * 16
+
+    fake_client = MagicMock()
+    fake_response = MagicMock()
+    fake_response.headers = {"Content-Length": str(len(payload_bytes))}
+    fake_response.raw = MagicMock()
+    fake_response.iter_content.return_value = [payload_bytes]
+    fake_response.__enter__.return_value = fake_response
+    fake_response.__exit__.return_value = False
+
+    captura = MagicMock()
+    captura.fechar.return_value = expected_visual
+
+    monkeypatch.setattr(worker, "_criar_cliente_r2", lambda: fake_client)
+    monkeypatch.setattr(worker, "_url_video_existente", lambda *_a: "https://cdn.test/videos/ad-99.mp4")
+    monkeypatch.setattr(worker, "_hashes_video_existente", lambda _url: (None, None))
+    monkeypatch.setattr(worker, "_abrir_stream_video", lambda _url: fake_response)
+    monkeypatch.setattr(worker, "CapturaQuadro", lambda: captura)
+    monkeypatch.setattr(worker, "ColetorVisao", MagicMock)
+
+    url_r2, digest, visual = _upload_video_r2("https://scontent.fbcdn.net/video.mp4", "ad-99")
+
+    assert url_r2 == "https://cdn.test/videos/ad-99.mp4"
+    assert digest == expected_sha256
+    assert visual == expected_visual
+    fake_client.create_multipart_upload.assert_not_called()
+    fake_client.put_object.assert_not_called()
+
+    # Caminho com hashes já persistidos: reaproveita sem baixar novamente
+    abrir_mock = MagicMock()
+    monkeypatch.setattr(worker, "_hashes_video_existente", lambda _url: (expected_sha256, expected_visual))
+    monkeypatch.setattr(worker, "_abrir_stream_video", abrir_mock)
+
+    url_r2_cache, digest_cache, visual_cache = _upload_video_r2("https://scontent.fbcdn.net/video.mp4", "ad-99")
+    assert (url_r2_cache, digest_cache, visual_cache) == (
+        "https://cdn.test/videos/ad-99.mp4",
+        expected_sha256,
+        expected_visual,
+    )
+    abrir_mock.assert_not_called()
+
+    # Verifica que avaliar_oferta executa deduplicação visual com o pHash devolvido
+    deve_analisar = MagicMock(return_value=False)
+    monkeypatch.setattr(
+        worker,
+        "_persistir_oferta",
+        lambda *_a: {"id": 500, "score": 65, "status_qualificacao": "pendente", "phash_criativo": None},
+    )
+    monkeypatch.setattr(worker, "_gravar_visao", MagicMock())
+    monkeypatch.setattr(worker, "_deve_analisar", deve_analisar)
+    monkeypatch.setattr(worker, "_copiar_enriquecimento", lambda *_a: True)
+
+    res = worker.avaliar_oferta.run(
+        {
+            "ad_archive_id": "ad-99",
+            "snapshot": {
+                "link_url": "https://loja.example/produto",
+                "videos": [{"video_hd_url": "https://scontent.fbcdn.net/video.mp4"}],
+            },
+        }
+    )
+    assert res["status"] == "duplicate_creative"
+    deve_analisar.assert_called_once_with(expected_sha256, 500, expected_visual)
 
 
 def test_upload_r2_sem_credenciais_nao_faz_requisicao(monkeypatch):

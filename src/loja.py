@@ -3,12 +3,11 @@
 import html
 import os
 from decimal import Decimal, InvalidOperation
-from urllib.parse import urlsplit
 
 import requests
 from core.secrets import ler_segredo
-from src.landing import host_publico
-from src.midia_r2 import extrair_chave, url_leitura
+from src.integrations.shopify_exporter import normalizar_dominio_shopify
+from src.midia_r2 import TTL_EXPORT_SHOPIFY_SEGUNDOS, extrair_chave, url_leitura
 
 MARKUP_PADRAO = Decimal("1.00")
 
@@ -30,14 +29,14 @@ def _markup() -> Decimal:
 
 
 def _loja_publica(loja: str) -> str | None:
-    nome = loja.strip().removeprefix("https://").removeprefix("http://").strip("/")
-    host = urlsplit(f"https://{nome}").hostname
-    if not host or not host_publico(host):
-        return None
-    return host
+    return normalizar_dominio_shopify(loja) or None
 
 
-def fotos_assinadas(provas: object) -> list[str]:
+def fotos_assinadas(
+    provas: object,
+    *,
+    ttl_segundos: int = TTL_EXPORT_SHOPIFY_SEGUNDOS,
+) -> list[str]:
     if not isinstance(provas, list):
         return []
     enderecos: list[str] = []
@@ -48,7 +47,7 @@ def fotos_assinadas(provas: object) -> list[str]:
         chave = extrair_chave(bruto.strip())
         if not chave:
             continue
-        assinada = url_leitura(chave)
+        assinada = url_leitura(chave, ttl_segundos=ttl_segundos)
         if assinada:
             enderecos.append(assinada)
         if len(enderecos) == 5:

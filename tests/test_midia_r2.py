@@ -1,6 +1,13 @@
 from unittest.mock import MagicMock
 
-from src.midia_r2 import TTL_LEITURA_SEGUNDOS, referencia_armazenada, url_leitura
+import pytest
+from src.midia_r2 import (
+    TTL_EXPORT_SHOPIFY_SEGUNDOS,
+    TTL_LEITURA_SEGUNDOS,
+    TTL_MAXIMO_SIGV4_SEGUNDOS,
+    referencia_armazenada,
+    url_leitura,
+)
 
 
 def _sem_publico(nome: str) -> str:
@@ -72,3 +79,24 @@ def test_worker_nao_grava_presign_de_sete_dias(monkeypatch):
 
     assert worker._url_r2(cliente, "bucket", "videos/ad-1.mp4") == "videos/ad-1.mp4"
     cliente.generate_presigned_url.assert_not_called()
+
+
+def test_fotos_assinadas_usa_ttl_de_export_e_valida_limite(monkeypatch):
+    from src.loja import fotos_assinadas
+
+    monkeypatch.setattr("src.midia_r2.ler_segredo", _sem_publico)
+    cliente = MagicMock()
+    cliente.generate_presigned_url.return_value = "https://acc.r2.cloudflarestorage.com/reviews/1/a.webp?sig=1"
+    monkeypatch.setattr("src.midia_r2.boto3.client", lambda *_args, **_kwargs: cliente)
+
+    chave = "reviews/1/" + "a" * 32 + ".webp"
+    urls = fotos_assinadas([{"foto_url": chave}])
+
+    assert len(urls) == 1
+    assert TTL_LEITURA_SEGUNDOS < TTL_EXPORT_SHOPIFY_SEGUNDOS <= TTL_MAXIMO_SIGV4_SEGUNDOS
+    assert cliente.generate_presigned_url.call_args.kwargs["ExpiresIn"] == TTL_EXPORT_SHOPIFY_SEGUNDOS
+
+    with pytest.raises(ValueError):
+        url_leitura(chave, ttl_segundos=0)
+    with pytest.raises(ValueError):
+        url_leitura(chave, ttl_segundos=TTL_MAXIMO_SIGV4_SEGUNDOS + 1)

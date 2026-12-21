@@ -7,6 +7,8 @@ import boto3
 from core.secrets import ler_segredo
 
 TTL_LEITURA_SEGUNDOS = 300
+TTL_EXPORT_SHOPIFY_SEGUNDOS = 21600
+TTL_MAXIMO_SIGV4_SEGUNDOS = 604800
 _CHAVE_OBJETO = re.compile(r"(?:^|/)((?:videos/[A-Za-z0-9_-]+\.mp4|reviews/\d+/[a-f0-9]{32}\.webp))$")
 _CONTA_E_BALDE = (
     "CLOUDFLARE_R2_ACCOUNT_ID",
@@ -57,7 +59,16 @@ def _credenciais_r2() -> bool:
     return all(ler_segredo(nome).strip() for nome in _CONTA_E_BALDE) and bool(_pares_r2())
 
 
-def _assinar(chave: str) -> str:
+def _validar_ttl(ttl_segundos: int) -> int:
+    if isinstance(ttl_segundos, bool) or not isinstance(ttl_segundos, int):
+        raise ValueError("ttl_segundos deve ser um inteiro positivo.")
+    if not 1 <= ttl_segundos <= TTL_MAXIMO_SIGV4_SEGUNDOS:
+        raise ValueError(f"ttl_segundos deve ficar entre 1 e {TTL_MAXIMO_SIGV4_SEGUNDOS}.")
+    return ttl_segundos
+
+
+def _assinar(chave: str, ttl_segundos: int = TTL_LEITURA_SEGUNDOS) -> str:
+    ttl = _validar_ttl(ttl_segundos)
     acesso, segredo = _pares_r2()[0]
     conta = ler_segredo("CLOUDFLARE_R2_ACCOUNT_ID").strip()
     cliente = boto3.client(
@@ -70,12 +81,13 @@ def _assinar(chave: str) -> str:
     return cliente.generate_presigned_url(
         "get_object",
         Params={"Bucket": ler_segredo("CLOUDFLARE_R2_BUCKET").strip(), "Key": chave},
-        ExpiresIn=TTL_LEITURA_SEGUNDOS,
+        ExpiresIn=ttl,
     )
 
 
-def url_leitura(valor: object) -> str | None:
-    """Assina a chave reconhecida por 300 s. URL antiga continua legível sem credencial."""
+def url_leitura(valor: object, *, ttl_segundos: int = TTL_LEITURA_SEGUNDOS) -> str | None:
+    """Assina a chave reconhecida (default 300 s). URL antiga continua legível sem credencial."""
+    ttl = _validar_ttl(ttl_segundos)
     if not isinstance(valor, str):
         return None
     texto = valor.strip()
@@ -83,7 +95,7 @@ def url_leitura(valor: object) -> str | None:
         return None
     chave = extrair_chave(texto)
     if chave and _credenciais_r2():
-        return _assinar(chave)
+        return _assinar(chave, ttl)
     if texto.startswith(("http://", "https://")):
         return texto
     return None

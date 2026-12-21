@@ -403,7 +403,12 @@ def _exportar_graphql_shopify(enriquecido: dict) -> str:
         pontos_resgate=int(enriquecido.get("pontos_resgate") or 0),
     )
     exporter = ShopifyGraphQLExporter.from_env()
-    return exporter.export_draft_product(payload)
+    existente = enriquecido.get("shopify_product_id")
+    return exporter.export_draft_product(
+        payload,
+        existing_product_id=str(existente).strip() if existente else None,
+        on_product_created=lambda pid: _registrar_exportacao_shopify(oferta_id, pid),
+    )
 
 
 def _enriquecer(evento_id: int, corpo: dict, loja: bool) -> dict:
@@ -411,12 +416,15 @@ def _enriquecer(evento_id: int, corpo: dict, loja: bool) -> dict:
         with conn.cursor() as cur:
             enriquecido = _oferta_do_evento(cur, corpo)
         conn.commit()
-    if not loja or enriquecido.get("loja_produto_id") or enriquecido.get("shopify_product_id"):
+    if not loja or enriquecido.get("loja_produto_id"):
         return enriquecido
     if enriquecido.get("tipo") == "exportar_shopify" and enriquecido.get("oferta_hormozi_json"):
         identificador = _exportar_graphql_shopify(enriquecido)
-        _registrar_exportacao_shopify(int(enriquecido["oferta_id"]), identificador)
+        if not enriquecido.get("shopify_product_id"):
+            enriquecido["shopify_product_id"] = identificador
     else:
+        if enriquecido.get("shopify_product_id"):
+            return enriquecido
         from src.loja import rascunho_shopify
 
         identificador = rascunho_shopify(enriquecido)

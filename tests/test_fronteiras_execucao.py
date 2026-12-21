@@ -3,6 +3,7 @@
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
 from src.egress_pausa import registrar_resultado
 from src.funil import SQL_ATIVIDADE, ler_funil
 from src.sessao import classificar_sessao
@@ -176,6 +177,83 @@ def test_rascunho_shopify_escapa_html_na_copy(monkeypatch):
     assert "Oferta!<br>" in body_html
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body_html
     assert "&lt;img src=&quot;x&quot; onerror=alert(2)&gt;" in body_html
+
+
+@pytest.mark.parametrize(
+    "dominio_invalido",
+    [
+        "evil.com",
+        "myshopify.com.evil.com",
+        "http://loja.myshopify.com",
+        "loja.myshopify.com:8443",
+        "https://loja.myshopify.com:8443",
+        "user@loja.myshopify.com",
+        "https://user:pass@loja.myshopify.com",
+        "https://loja.myshopify.com/admin",
+    ],
+)
+def test_rascunho_shopify_recusa_dominio_invalido_antes_de_enviar_token(monkeypatch, dominio_invalido):
+    from src import loja
+
+    monkeypatch.setenv("LOJA_DESTINO", "shopify")
+    monkeypatch.setattr(
+        loja,
+        "ler_segredo",
+        lambda nome: "shpat_segredo" if "TOKEN" in nome else dominio_invalido,
+    )
+    chamadas = []
+    monkeypatch.setattr(loja.requests, "post", lambda *args, **kwargs: chamadas.append(kwargs))
+    resultado = loja.rascunho_shopify(
+        {
+            "id": 12,
+            "nicho": "Casa",
+            "copy_texto": "Oferta",
+            "venda_brl": "80",
+            "margem_liquida_brl": "20",
+        }
+    )
+    assert resultado is None
+    assert chamadas == []
+
+
+def test_rascunho_shopify_usa_https_e_nao_segue_redirects(monkeypatch):
+    from src import loja
+
+    monkeypatch.setenv("LOJA_DESTINO", "shopify")
+    monkeypatch.setattr(
+        loja,
+        "ler_segredo",
+        lambda nome: "shpat_segredo" if "TOKEN" in nome else "https://minha-loja.myshopify.com/",
+    )
+    captura: dict = {}
+
+    class _Resp:
+        status_code = 201
+
+        def json(self):
+            return {"product": {"id": 55}}
+
+    def falso_post(url, **kwargs):
+        captura["url"] = url
+        captura["kwargs"] = kwargs
+        return _Resp()
+
+    monkeypatch.setattr(loja.requests, "post", falso_post)
+    assert (
+        loja.rascunho_shopify(
+            {
+                "id": 13,
+                "nicho": "Pet",
+                "copy_texto": "Oferta",
+                "venda_brl": "100",
+                "margem_liquida_brl": "25",
+            }
+        )
+        == "55"
+    )
+    assert captura["url"] == "https://minha-loja.myshopify.com/admin/api/2024-10/products.json"
+    assert captura["kwargs"]["allow_redirects"] is False
+    assert captura["kwargs"]["headers"]["X-Shopify-Access-Token"] == "shpat_segredo"
 
 
 def test_status_aceita_descarte_local():

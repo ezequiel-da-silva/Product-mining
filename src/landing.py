@@ -1,17 +1,22 @@
 """Lê o preço público da página de destino, sem herdar o da oferta irmã."""
 
-import ipaddress
 import json
 import logging
 import os
 import re
-import socket
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import requests
-import urllib3
+from core.http_seguro import (
+    abrir_requisicao_fixada,
+    mapa_resolve,
+    resolver_publico,
+)
+from core.http_seguro import (
+    host_publico as host_publico,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +42,6 @@ _META_MOEDA = re.compile(
     r"<meta[^>]+(?:property|name)=[\"'](?:product:price:currency|og:price:currency)[\"'][^>]*>",
     re.IGNORECASE,
 )
-_HOSTS_PROIBIDOS = {"localhost", "metadata.google.internal"}
 _MOEDAS = {"BRL", "USD"}
 
 
@@ -45,104 +49,6 @@ _MOEDAS = {"BRL", "USD"}
 class PrecoLido:
     valor: Decimal
     moeda: str
-
-
-def _ip_proibido(texto: str) -> bool:
-    try:
-        endereco = ipaddress.ip_address(texto.split("%", 1)[0])
-    except ValueError:
-        return True
-    return any(
-        (
-            endereco.is_private,
-            endereco.is_loopback,
-            endereco.is_link_local,
-            endereco.is_reserved,
-            endereco.is_multicast,
-            endereco.is_unspecified,
-        )
-    )
-
-
-def resolver_publico(hostname: str) -> list[str] | None:
-    """Resolve uma vez. Recusa o nome se qualquer endereço não for público."""
-    nome = hostname.strip(".").lower()
-    if not nome or nome in _HOSTS_PROIBIDOS or nome.endswith(".local"):
-        return None
-    if _parece_ip(nome):
-        literal = nome.split("%", 1)[0]
-        if _ip_proibido(literal):
-            return None
-        return [literal]
-    try:
-        enderecos = socket.getaddrinfo(nome, None, type=socket.SOCK_STREAM)
-    except socket.gaierror:
-        return None
-    ips: list[str] = []
-    for item in enderecos:
-        ip = item[4][0]
-        if _ip_proibido(ip):
-            return None
-        if ip not in ips:
-            ips.append(ip)
-    if not ips:
-        return None
-    return ips
-
-
-def host_publico(hostname: str) -> bool:
-    return resolver_publico(hostname) is not None
-
-
-def _conexao_no_ip(ip: str, base: type) -> type:
-    class ConexaoNoIp(base):
-        def _new_conn(self):  # type: ignore[no-untyped-def]
-            nome = self._dns_host
-            self._dns_host = ip
-            try:
-                return super()._new_conn()
-            finally:
-                self._dns_host = nome
-
-    return ConexaoNoIp
-
-
-class _GerenteIpFixo(urllib3.PoolManager):
-    def __init__(self, ip: str, nome: str, **kwargs: object) -> None:
-        super().__init__(**kwargs)
-        self._ip = ip
-        self._nome = nome
-
-    def _new_pool(self, scheme, host, port, request_context=None):  # type: ignore[no-untyped-def]
-        contexto = dict(request_context) if request_context is not None else None
-        if scheme == "https":
-            if contexto is None:
-                contexto = dict(self.connection_pool_kw)
-            contexto["server_hostname"] = self._nome
-            contexto["assert_hostname"] = self._nome
-        pool = super()._new_pool(scheme, host, port, request_context=contexto)
-        pool.ConnectionCls = _conexao_no_ip(self._ip, pool.ConnectionCls)
-        return pool
-
-
-class _AdaptadorIpFixo(requests.adapters.HTTPAdapter):
-    def __init__(self, ip: str, nome: str) -> None:
-        self._ip = ip
-        self._nome = nome
-        super().__init__()
-
-    def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):  # type: ignore[no-untyped-def]
-        self._pool_connections = connections
-        self._pool_maxsize = maxsize
-        self._pool_block = block
-        self.poolmanager = _GerenteIpFixo(
-            self._ip,
-            self._nome,
-            num_pools=connections,
-            maxsize=maxsize,
-            block=block,
-            **pool_kwargs,
-        )
 
 
 def _proxies_egress() -> list[str]:
@@ -157,18 +63,6 @@ def _proxy_para(hostname: str, tentativa: int) -> str | None:
     if not proxies:
         return None
     return proxies[(sum(hostname.encode()) + tentativa) % len(proxies)]
-
-
-def mapa_resolve(hostname: str, url: str, ip: str) -> dict[str, str]:
-    """libcurl exige HOST:PORT. A porta fica na chave, o IP no valor."""
-    partes = urlsplit(url)
-    if partes.port:
-        porta = partes.port
-    elif url.startswith("https"):
-        porta = 443
-    else:
-        porta = 80
-    return {f"{hostname}:{porta}": ip}
 
 
 def _entradas_libcurl(mapa: dict[str, str]) -> list[str]:
@@ -225,34 +119,17 @@ def _abrir_chrome(url: str, hostname: str, ip: str, proxy: str | None):
     return curl.get(url, **pedido)
 
 
-def _abrir_requests(url: str, hostname: str, ip: str) -> requests.Response:
+def _abrir_requests(url: str, hostname: str, ip: str, *, somente_https: bool = False) -> requests.Response:
     """Abre o socket no IP já validado e mantém o SNI/Host do nome original."""
-    sessao = requests.Session()
-    sessao.trust_env = False
-    adaptador = _AdaptadorIpFixo(ip, hostname)
-    sessao.mount("https://", adaptador)
-    sessao.mount("http://", adaptador)
-    try:
-        resposta = sessao.get(
-            url,
-            allow_redirects=False,
-            timeout=TIMEOUT,
-            stream=True,
-            headers={"User-Agent": "ProductMining/1.0"},
-        )
-    except requests.RequestException:
-        sessao.close()
-        raise
-    fechar_resposta = resposta.close
-
-    def fechar() -> None:
-        try:
-            fechar_resposta()
-        finally:
-            sessao.close()
-
-    resposta.close = fechar  # type: ignore[method-assign]
-    return resposta
+    return abrir_requisicao_fixada(
+        url,
+        hostname,
+        ip,
+        timeout=TIMEOUT,
+        headers={"User-Agent": "ProductMining/1.0"},
+        stream=True,
+        somente_https=somente_https,
+    )
 
 
 def _abrir_pagina(url: str, hostname: str, ip: str, tentativa: int = 0):
@@ -261,15 +138,7 @@ def _abrir_pagina(url: str, hostname: str, ip: str, tentativa: int = 0):
         return _abrir_chrome(url, hostname, ip, proxy)
     if proxy:
         logger.info("Proxy de egress ignorado: curl_cffi ausente.")
-    return _abrir_requests(url, hostname, ip)
-
-
-def _parece_ip(hostname: str) -> bool:
-    try:
-        ipaddress.ip_address(hostname.split("%", 1)[0])
-    except ValueError:
-        return False
-    return True
+    return _abrir_requests(url, hostname, ip, somente_https=urlsplit(url).scheme == "https")
 
 
 def _moeda_explicita(texto: object) -> str | None:
@@ -419,7 +288,7 @@ def _ler_corpo(resposta: requests.Response) -> str | None:
 
 
 def buscar_html(url: str, tentativa: int = 0) -> str | None:
-    """Lê o HTML no IP já validado. Recusa rede local e não segue redirect às cegas."""
+    """Lê o HTML em HTTPS no IP já validado. Recusa HTTP, downgrade e rede local."""
     from src.egress_pausa import pausa_ativa
 
     if pausa_ativa():
@@ -428,7 +297,7 @@ def buscar_html(url: str, tentativa: int = 0) -> str | None:
     atual = url
     for _ in range(MAX_REDIRECIONAMENTOS + 1):
         partes = urlsplit(atual)
-        if partes.scheme not in {"http", "https"} or not partes.hostname:
+        if partes.scheme != "https" or not partes.hostname:
             return None
         ips = resolver_publico(partes.hostname)
         if not ips:
@@ -444,9 +313,7 @@ def buscar_html(url: str, tentativa: int = 0) -> str | None:
                 destino = resposta.headers.get("Location")
                 if not destino:
                     return None
-                atual = (
-                    destino if destino.startswith(("http://", "https://")) else requests.compat.urljoin(atual, destino)
-                )
+                atual = urljoin(atual, destino)
                 continue
             if resposta.status_code != 200:
                 return None
@@ -457,9 +324,9 @@ def buscar_html(url: str, tentativa: int = 0) -> str | None:
 
 
 def codigo_http(url: str) -> int | None:
-    """Status da URL, sem corpo. 404 e 410 do fornecedor usam este caminho."""
+    """Status da URL em HTTPS, sem corpo. 404 e 410 do fornecedor usam este caminho."""
     partes = urlsplit(url)
-    if partes.scheme not in {"http", "https"} or not partes.hostname:
+    if partes.scheme != "https" or not partes.hostname:
         return None
     ips = resolver_publico(partes.hostname)
     if not ips:

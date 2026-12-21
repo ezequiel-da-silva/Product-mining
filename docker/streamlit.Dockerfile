@@ -23,5 +23,6 @@ USER appuser
 # Expõe a porta analítica
 EXPOSE 8501
 
-# Comando para rodar o dashboard (assumindo que você crie um arquivo src/dashboard.py no futuro)
+# Mantém 0.0.0.0 no contêiner para o port-forward 127.0.0.1:8501:8501 do Docker/Rancher;
+# o isolamento frente aos workers da rede `borda` é feito pela rede dedicada `painel`.
 CMD ["streamlit", "run", "src/dashboard.py", "--server.port=8501", "--server.address=0.0.0.0"]

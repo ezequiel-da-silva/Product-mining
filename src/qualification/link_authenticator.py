@@ -9,8 +9,8 @@ from typing import Callable, Iterable
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import requests
+from core.http_seguro import abrir_requisicao_fixada, host_publico, resolver_publico
 from pydantic import BaseModel, ConfigDict, Field
-from src.landing import host_publico
 
 OFFICIAL_ALLOWED_DOMAINS: frozenset[str] = frozenset(
     {
@@ -103,39 +103,81 @@ def clean_canonical_url(url: str) -> str:
     )
 
 
+def _fetch_hop(
+    current: str,
+    hostname: str,
+    *,
+    timeout: tuple[int, int],
+    http_get: Callable[..., requests.Response] | None,
+    host_checker: Callable[[str], bool] | None,
+    resolver: Callable[[str], list[str] | None],
+) -> tuple[requests.Response | None, str | None]:
+    if http_get is None:
+        if host_checker is not None and not host_checker(hostname):
+            return None, "Host privado ou não resolvível bloqueado (SSRF)."
+        ips = resolver(hostname)
+        if not ips:
+            return None, "Host privado ou não resolvível bloqueado (SSRF)."
+        try:
+            resp = abrir_requisicao_fixada(current, hostname, ips[0], timeout=timeout, stream=False)
+            return resp, None
+        except requests.exceptions.SSLError:
+            return None, "Certificado SSL inválido."
+        except (requests.RequestException, ValueError) as exc:
+            return None, f"Falha de rede ao resolver URL: {exc}"
+
+    checker = host_checker if host_checker is not None else host_publico
+    if not checker(hostname):
+        return None, "Host privado ou não resolvível bloqueado (SSRF)."
+    try:
+        return http_get(current, allow_redirects=False, timeout=timeout, verify=True), None
+    except requests.exceptions.SSLError:
+        return None, "Certificado SSL inválido."
+    except requests.RequestException as exc:
+        return None, f"Falha de rede ao resolver URL: {exc}"
+
+
 def resolve_and_validate_url(
     url: str,
     *,
     max_redirects: int = 5,
     timeout: tuple[int, int] = (4, 10),
-    http_get: Callable[..., requests.Response] = requests.get,
-    host_checker: Callable[[str], bool] = host_publico,
+    http_get: Callable[..., requests.Response] | None = None,
+    host_checker: Callable[[str], bool] | None = None,
+    resolver: Callable[[str], list[str] | None] = resolver_publico,
 ) -> tuple[str | None, str | None]:
-    """Resolve 301/302 com verificação SSL ativa, trava SSRF e whitelist de domínios."""
+    """Resolve 301/302 com IP pinning, verificação SSL ativa, trava SSRF e whitelist de domínios."""
     current = url.strip()
     for _ in range(max_redirects + 1):
         parsed = urlsplit(current)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             return None, "URL inválida ou protocolo não permitido."
-        if not host_checker(parsed.hostname):
-            return None, "Host privado ou não resolvível bloqueado (SSRF)."
+
+        resp, fetch_err = _fetch_hop(
+            current,
+            parsed.hostname,
+            timeout=timeout,
+            http_get=http_get,
+            host_checker=host_checker,
+            resolver=resolver,
+        )
+        if fetch_err or resp is None:
+            return None, fetch_err or "Falha de rede ao resolver URL."
 
         try:
-            resp = http_get(current, allow_redirects=False, timeout=timeout, verify=True)
-        except requests.exceptions.SSLError:
-            return None, "Certificado SSL inválido."
-        except requests.RequestException as exc:
-            return None, f"Falha de rede ao resolver URL: {exc}"
+            if resp.status_code in {301, 302, 303, 307, 308}:
+                location = resp.headers.get("Location")
+                if not location:
+                    return None, "Redirecionamento HTTP sem cabeçalho Location."
+                current = urljoin(current, location)
+                continue
 
-        if resp.status_code in {301, 302, 303, 307, 308}:
-            location = resp.headers.get("Location")
-            if not location:
-                return None, "Redirecionamento HTTP sem cabeçalho Location."
-            current = urljoin(current, location)
-            continue
-
-        if resp.status_code >= 400:
-            return None, f"Fornecedor retornou HTTP {resp.status_code}."
+            if resp.status_code >= 400:
+                return None, f"Fornecedor retornou HTTP {resp.status_code}."
+        finally:
+            close = getattr(resp, "close", None)
+            if callable(close):
+                close()
 
         final_host = urlsplit(current).hostname
         if not is_official_domain(final_host):
@@ -204,8 +246,8 @@ def authenticate_supplier_link(
     description: str = "",
     ocr_text: str = "",
     variant_label: str = "",
-    http_get: Callable[..., requests.Response] = requests.get,
-    host_checker: Callable[[str], bool] = host_publico,
+    http_get: Callable[..., requests.Response] | None = None,
+    host_checker: Callable[[str], bool] | None = None,
 ) -> LinkAuthenticationResult:
     brand_block = detect_protected_brand(title, description, ocr_text)
     if brand_block:

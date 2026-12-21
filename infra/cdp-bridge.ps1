@@ -1,19 +1,41 @@
-# Encaminha o CDP do Chrome (127.0.0.1:9222) para o adaptador virtual do WSL,
-# que é o único endereço que os contêineres do Rancher Desktop conseguem alcançar.
+# Encaminha o CDP do Chrome (127.0.0.1:9222) apenas para o adaptador virtual
+# do WSL/Rancher Desktop, que é a única interface necessária para o ad-producer.
 #
-# O Chrome não autentica o CDP: não há token que ele honre. O listener fica no IP
-# do vEthernet (não em 0.0.0.0 e não em 127.0.0.1, porque 127.0.0.1 quebraria
-# host.docker.internal). Isso só é aceitável com firewall restringindo a origem
-# ao tráfego do Docker/WSL. O bind no IP do adaptador é o limite seguro sem
-# cortar o fluxo do ad-producer.
+# O Chrome não autentica o CDP. O listener escuta somente no IPv4 do adaptador
+# virtual (nunca 0.0.0.0) e aceita apenas Loopback + sub-rede exata (IP/prefixo)
+# desse adaptador virtual, recusando tráfego de LAN/Wi-Fi comum.
+#
+# Como conferir o adaptador e a sub-rede permitidos no host:
+#   Get-NetIPAddress -AddressFamily IPv4 |
+#     Where-Object { $_.InterfaceAlias -like 'vEthernet (WSL*' -or $_.InterfaceAlias -like '*Rancher*' } |
+#     Format-Table InterfaceAlias, IPAddress, PrefixLength
+#
+# Como interromper ou reverter:
+#   Encerre o processo PowerShell desta ponte (Ctrl+C ou Stop-Process) ou execute
+#   `git checkout -- infra/cdp-bridge.ps1` para restaurar a versão anterior.
 $ErrorActionPreference = 'Stop'
 
-$listenIp = (
-    Get-NetIPAddress -InterfaceAlias 'vEthernet (WSL)' -AddressFamily IPv4 |
-        Select-Object -First 1 -ExpandProperty IPAddress
+$adaptador = (
+    Get-NetIPAddress -InterfaceAlias 'vEthernet (WSL)' -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Select-Object -First 1
 )
-if (-not $listenIp) {
-    throw 'Adaptador vEthernet (WSL) não encontrado. Abra o Rancher Desktop e tente de novo.'
+if (-not $adaptador) {
+    $adaptador = (
+        Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object {
+                $_.InterfaceAlias -like 'vEthernet (WSL*' -or $_.InterfaceAlias -like '*Rancher*'
+            } |
+            Select-Object -First 1
+    )
+}
+if (-not $adaptador -or -not $adaptador.IPAddress) {
+    throw 'Adaptador virtual WSL/Rancher não encontrado. Abra o Rancher Desktop e tente de novo.'
+}
+
+$listenIp = [string]$adaptador.IPAddress
+$prefixLength = [int]$adaptador.PrefixLength
+if ($prefixLength -lt 8 -or $prefixLength -gt 32) {
+    throw "PrefixLength inválido ($prefixLength) no adaptador '$($adaptador.InterfaceAlias)'."
 }
 
 Add-Type -TypeDefinition @"
@@ -23,13 +45,24 @@ using System.Net.Sockets;
 using System.Threading;
 
 public static class CdpBridge {
-    public static void Run(string listenIp, int port) {
-        var listener = new TcpListener(IPAddress.Parse(listenIp), port);
+    public static void Run(string listenIp, int prefixLength, int port) {
+        if (prefixLength < 8 || prefixLength > 32) {
+            throw new ArgumentOutOfRangeException("prefixLength", "Prefixo IPv4 fora do intervalo seguro (8..32).");
+        }
+        var enderecoEscuta = IPAddress.Parse(listenIp);
+        if (enderecoEscuta.AddressFamily != AddressFamily.InterNetwork) {
+            throw new ArgumentException("A ponte CDP exige endereço IPv4 do adaptador virtual WSL/Rancher.");
+        }
+        var redeWsl = enderecoEscuta.GetAddressBytes();
+        var listener = new TcpListener(enderecoEscuta, port);
         listener.Start();
-        Console.WriteLine("CDP bridge " + listenIp + ":" + port + " -> 127.0.0.1:" + port);
+        Console.WriteLine(
+            "CDP bridge " + listenIp + ":" + port + " -> 127.0.0.1:" + port +
+            " (origem restrita a " + listenIp + "/" + prefixLength + " e loopback)"
+        );
         while (true) {
             var client = listener.AcceptTcpClient();
-            ThreadPool.QueueUserWorkItem(_ => Handle(client, port));
+            ThreadPool.QueueUserWorkItem(_ => Handle(client, redeWsl, prefixLength, port));
         }
     }
 
@@ -46,19 +79,15 @@ public static class CdpBridge {
         return (bytes[inteiros] & mascara) == (rede[inteiros] & mascara);
     }
 
-    static bool OrigemPermitida(TcpClient client) {
+    static bool OrigemPermitida(TcpClient client, byte[] redeWsl, int prefixoWsl) {
         var remoto = ((IPEndPoint)client.Client.RemoteEndPoint).Address;
         if (IPAddress.IsLoopback(remoto)) return true;
-        // WSL2/Hyper-V usa 10/8 além de 172.16/12 e 192.168/16.
-        if (NaRede(remoto, new byte[] { 10, 0, 0, 0 }, 8)) return true;
-        if (NaRede(remoto, new byte[] { 172, 16, 0, 0 }, 12)) return true;
-        if (NaRede(remoto, new byte[] { 192, 168, 0, 0 }, 16)) return true;
-        return false;
+        return NaRede(remoto, redeWsl, prefixoWsl);
     }
 
-    static void Handle(TcpClient client, int port) {
-        if (!OrigemPermitida(client)) {
-            Console.WriteLine("CDP bridge recusou origem fora das redes privadas.");
+    static void Handle(TcpClient client, byte[] redeWsl, int prefixoWsl, int port) {
+        if (!OrigemPermitida(client, redeWsl, prefixoWsl)) {
+            Console.WriteLine("CDP bridge recusou origem fora da sub-rede virtual do WSL/Rancher.");
             try { client.Close(); } catch { }
             return;
         }
@@ -100,4 +129,4 @@ public static class CdpBridge {
 "@
 
 Write-Output "CDP_BRIDGE_IP=$listenIp"
-[CdpBridge]::Run($listenIp, 9222)
+[CdpBridge]::Run($listenIp, $prefixLength, 9222)

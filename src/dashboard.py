@@ -7,6 +7,7 @@ import math
 import os
 import secrets
 import time
+from contextlib import contextmanager
 from decimal import ROUND_HALF_UP, Decimal
 from urllib.parse import urlsplit
 
@@ -177,11 +178,43 @@ def _require_dashboard_auth() -> None:
     st.stop()
 
 
-# Conexão segura (Apenas leitura)
-@st.cache_resource
-def init_connection():
+def _criar_conexao():
+    """Cria conexão curta por operação sem autocommit, compatível com PgBouncer."""
     db_url = os.environ.get("POSTGRES_URL")
-    return psycopg.connect(db_url, autocommit=True, row_factory=dict_row)
+    return psycopg.connect(
+        db_url,
+        autocommit=False,
+        row_factory=dict_row,
+        prepare_threshold=None,
+    )
+
+
+@contextmanager
+def abrir_conexao():
+    """Abre conexão curta por operação, com rollback em erro e fechamento em finally."""
+    conn = _criar_conexao()
+    try:
+        yield conn
+    except Exception:
+        if not getattr(conn, "closed", False):
+            conn.rollback()
+        raise
+    finally:
+        if not getattr(conn, "closed", False):
+            try:
+                conn.rollback()
+            except Exception:
+                logger.debug("Falha ao descartar transação pendente antes de fechar conexão.", exc_info=True)
+            conn.close()
+
+
+@contextmanager
+def _com_conexao(conn=None):
+    if conn is not None:
+        yield conn
+        return
+    with abrir_conexao() as nova:
+        yield nova
 
 
 @st.cache_resource
@@ -193,11 +226,8 @@ def init_embedding_client():
 
 
 def get_connection():
-    conn = init_connection()
-    if conn.closed:
-        init_connection.clear()
-        conn = init_connection()
-    return conn
+    """Retorna nova conexão curta em autocommit=False; prefira `with abrir_conexao() as conn:`."""
+    return _criar_conexao()
 
 
 def _vetor_embedding(resposta) -> list[float]:
@@ -1443,13 +1473,19 @@ def _triagem_por_oferta(conn, ofertas: list[dict]) -> dict[int, str]:
 
 
 def _definir_triagem(conn, oferta_id: int, estado: str) -> None:
-    with conn.cursor() as cur:
-        cur.execute(SQL_REMOVER_TRIAGEM, (oferta_id, estado))
-        if cur.rowcount == 0:
-            cur.execute(SQL_DEFINIR_TRIAGEM, (oferta_id, estado))
-            if estado == "estrelada":
-                cur.execute(SQL_INTENCAO_INTEGRACAO, {"oferta_id": oferta_id, "estado": estado})
-    conn.commit()
+    if estado not in ESTADOS_TRIAGEM:
+        return
+    try:
+        with conn.cursor() as cur:
+            cur.execute(SQL_REMOVER_TRIAGEM, (oferta_id, estado))
+            if cur.rowcount == 0:
+                cur.execute(SQL_DEFINIR_TRIAGEM, (oferta_id, estado))
+                if estado == "estrelada":
+                    cur.execute(SQL_INTENCAO_INTEGRACAO, {"oferta_id": oferta_id, "estado": estado})
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
 
 
 SQL_DEFINIR_TRIAGEM_LOTE = """
@@ -1489,14 +1525,20 @@ VALUES (
 
 def solicitar_exportacao_shopify(conn, oferta_id: int) -> None:
     """Enfileira a exportação 1-clique na tabela integracao_evento respeitando streamlit_readonly."""
-    with conn.cursor() as cur:
-        cur.execute(SQL_SOLICITAR_EXPORTACAO_SHOPIFY, {"oferta_id": int(oferta_id)})
+    try:
+        with conn.cursor() as cur:
+            cur.execute(SQL_SOLICITAR_EXPORTACAO_SHOPIFY, {"oferta_id": int(oferta_id)})
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
 
 
 def _solicitar_exportacao_shopify_ui(oferta: dict) -> None:
     oferta_id = oferta.get("id")
     if isinstance(oferta_id, int) and not isinstance(oferta_id, bool):
-        solicitar_exportacao_shopify(get_connection(), oferta_id)
+        with abrir_conexao() as conn:
+            solicitar_exportacao_shopify(conn, oferta_id)
 
 
 def _ids_selecionados(ofertas: list[dict]) -> list[int]:
@@ -1537,7 +1579,8 @@ def _aplicar_lote(conn, ofertas: list[dict]) -> bool:
             estado = "testando"
     if estado is None:
         return False
-    _definir_triagem_lote(conn, selecionadas, estado)
+    with _com_conexao(conn) as conexao:
+        _definir_triagem_lote(conexao, selecionadas, estado)
     for oferta_id in selecionadas:
         st.session_state[f"selecionar-{oferta_id}"] = False
     return True
@@ -1632,30 +1675,33 @@ def listar_estreladas(conn) -> list[dict]:
     return [dict(linha) for linha in linhas]
 
 
-def _painel_exportacao(conn) -> None:
+def _painel_exportacao(conn=None) -> None:
     st.subheader("Exportar estreladas")
     st.caption("O download acontece no browser. Vídeo, transcrição completa e foto ficam de fora.")
-    st.html(html_exportacao(listar_estreladas(conn)), unsafe_allow_javascript=True)
+    with _com_conexao(conn) as conexao:
+        estreladas = listar_estreladas(conexao)
+    st.html(html_exportacao(estreladas), unsafe_allow_javascript=True)
 
 
-def _painel_operacao(conn) -> None:
+def _painel_operacao(conn=None) -> None:
     st.header("Operação do pipeline")
     st.caption(
         "Contagens da fila, tokens de IA deste mês e o p95 do custo nos últimos 7 dias " "contra os 7 dias anteriores."
     )
-    with conn.cursor() as cur:
-        cur.execute(SQL_OPERACAO_STATUS)
-        status = cur.fetchall()
-        cur.execute(SQL_OPERACAO_FALHAS)
-        falhas = cur.fetchone()
-        cur.execute(SQL_OPERACAO_TOKENS)
-        tokens = cur.fetchone()
-        cur.execute(SQL_OPERACAO_P95)
-        p95 = cur.fetchone() or {}
-        cur.execute(SQL_OPERACAO_PRECOS)
-        precos = cur.fetchall()
-        cur.execute(SQL_OPERACAO_ADERENCIA)
-        aderencia = cur.fetchone() or {}
+    with _com_conexao(conn) as conexao:
+        with conexao.cursor() as cur:
+            cur.execute(SQL_OPERACAO_STATUS)
+            status = cur.fetchall()
+            cur.execute(SQL_OPERACAO_FALHAS)
+            falhas = cur.fetchone()
+            cur.execute(SQL_OPERACAO_TOKENS)
+            tokens = cur.fetchone()
+            cur.execute(SQL_OPERACAO_P95)
+            p95 = cur.fetchone() or {}
+            cur.execute(SQL_OPERACAO_PRECOS)
+            precos = cur.fetchall()
+            cur.execute(SQL_OPERACAO_ADERENCIA)
+            aderencia = cur.fetchone() or {}
     if status:
         colunas = st.columns(len(status))
         for coluna, linha in zip(colunas, status, strict=False):
@@ -1737,7 +1783,7 @@ def _aviso_funil(conn, concluidas: int) -> None:
         st.caption(texto)
 
 
-def _painel_ofertas(conn) -> None:
+def _painel_ofertas(conn=None) -> None:
     if "ofertas_modo" not in st.session_state:
         _reiniciar_listagem()
     with st.form("busca_semantica"):
@@ -1757,13 +1803,15 @@ def _painel_ofertas(conn) -> None:
     if st.session_state.get("busca_limitada"):
         st.warning(texto_bloqueio_cota())
 
-    opcoes = _opcoes_filtro(listar_nichos_concluidos(conn))
+    with _com_conexao(conn) as conexao:
+        opcoes = _opcoes_filtro(listar_nichos_concluidos(conexao))
     filtro = _sincronizar_filtro(opcoes)
     filtro_risco = _sincronizar_filtro_risco()
     filtro_consulta = None if filtro == FILTRO_TODOS else filtro
     ocultar_descartadas = not mostrar_descartadas
     if not st.session_state["ofertas_inicializadas"]:
-        _carregar_proxima_pagina(conn, filtro_consulta, ocultar_descartadas, filtro_risco)
+        with _com_conexao(conn) as conexao:
+            _carregar_proxima_pagina(conexao, filtro_consulta, ocultar_descartadas, filtro_risco)
 
     _painel_exportacao(conn)
     ofertas = st.session_state["ofertas_resultados"]
@@ -1776,7 +1824,8 @@ def _painel_ofertas(conn) -> None:
         tem_mais=bool(st.session_state.get("ofertas_tem_mais")),
     )
     st.html(html_regiao_viva(anuncio))
-    _aviso_funil(conn, len(ofertas))
+    with _com_conexao(conn) as conexao:
+        _aviso_funil(conexao, len(ofertas))
     if not ofertas:
         st.info("Nenhuma oferta concluída encontrada.")
         return
@@ -1786,17 +1835,20 @@ def _painel_ofertas(conn) -> None:
     _registrar_atalhos_triagem()
     if _aplicar_lote(conn, ofertas):
         st.rerun()
-    triagem = _triagem_por_oferta(conn, ofertas)
+    with _com_conexao(conn) as conexao:
+        triagem = _triagem_por_oferta(conexao, ofertas)
     escolhida = _mostrar_cards(ofertas, em_busca, triagem)
     if escolhida and escolhida["tipo"] == "detalhe":
         oferta = escolhida["oferta"]
         oferta["estado_triagem"] = triagem.get(oferta.get("id"))
         _dialogo_oferta(oferta)
     elif escolhida and escolhida["tipo"] == "triagem":
-        _definir_triagem(conn, int(escolhida["id"]), escolhida["estado"])
+        with _com_conexao(conn) as conexao:
+            _definir_triagem(conexao, int(escolhida["id"]), escolhida["estado"])
         st.rerun()
     if st.session_state["ofertas_tem_mais"] and st.button("Carregar mais"):
-        _carregar_proxima_pagina(conn, filtro_consulta, ocultar_descartadas, filtro_risco)
+        with _com_conexao(conn) as conexao:
+            _carregar_proxima_pagina(conexao, filtro_consulta, ocultar_descartadas, filtro_risco)
         st.rerun()
 
 
@@ -1813,12 +1865,11 @@ def main() -> None:
     st.caption(LEGENDA_BUSCA)
 
     try:
-        conn = get_connection()
         aba_ofertas, aba_operacao = st.tabs(["Ofertas", "Operação"])
         with aba_ofertas:
-            _painel_ofertas(conn)
+            _painel_ofertas()
         with aba_operacao:
-            _painel_operacao(conn)
+            _painel_operacao()
     except Exception:
         logger.exception("Falha ao consultar ofertas no dashboard.")
         st.error("Não foi possível carregar as ofertas.")

@@ -489,3 +489,296 @@ def test_graphql_escapa_html_em_description_html() -> None:
     assert "Linha 1<br>" in desc
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in desc
     assert "&lt;img src=&quot;x&quot; onerror=alert(2)&gt;" in desc
+
+
+def _sample_payload() -> ShopifyExportPayload:
+    bundle = _sample_bundle()
+    return ShopifyExportPayload(
+        oferta_id=901,
+        title="Suporte Monitor",
+        description_html="Copy <b>segura</b>\nLinha 2",
+        price_brl=Decimal("149.90"),
+        sku="OFERTA-901",
+        image_urls=("https://cdn.example.com/foto.webp",),
+        oferta_hormozi=bundle.oferta_hormozi,
+        objecoes_belfort=tuple(bundle.objecoes_belfort),
+        cogs_usd=Decimal("9.50"),
+        ciclo_recompra_dias=0,
+        pontos_resgate=150,
+    )
+
+
+def test_export_persiste_product_id_antes_de_variantes_e_metafields() -> None:
+    eventos: list[str] = []
+
+    def fake_post(_url, **kwargs):
+        query = kwargs["json"]["query"]
+        if "productCreate" in query:
+            eventos.append("productCreate")
+            assert kwargs["json"]["variables"]["input"]["status"] == "DRAFT"
+            assert "&lt;b&gt;segura&lt;/b&gt;<br>Linha 2" in kwargs["json"]["variables"]["input"]["descriptionHtml"]
+            return MagicMock(
+                status_code=200,
+                json=lambda: {
+                    "data": {
+                        "productCreate": {
+                            "product": {
+                                "id": "gid://shopify/Product/901",
+                                "status": "DRAFT",
+                                "variants": {"nodes": [{"id": "gid://shopify/ProductVariant/1"}]},
+                            },
+                            "userErrors": [],
+                        }
+                    }
+                },
+            )
+        if "productVariantsBulkUpdate" in query:
+            eventos.append("variantUpdate")
+            return MagicMock(
+                status_code=200,
+                json=lambda: {"data": {"productVariantsBulkUpdate": {"productVariants": [], "userErrors": []}}},
+            )
+        eventos.append("metafieldsSet")
+        return MagicMock(
+            status_code=200,
+            json=lambda: {"data": {"metafieldsSet": {"metafields": [], "userErrors": []}}},
+        )
+
+    exporter = ShopifyGraphQLExporter(
+        shop_domain="minha-loja.myshopify.com",
+        admin_token="shpat_test",
+        http_post=fake_post,
+    )
+    pid = exporter.export_draft_product(
+        _sample_payload(),
+        on_product_created=lambda created_id: eventos.append(f"persist:{created_id}"),
+    )
+    assert pid == "gid://shopify/Product/901"
+    assert eventos == [
+        "productCreate",
+        "persist:gid://shopify/Product/901",
+        "variantUpdate",
+        "metafieldsSet",
+    ]
+
+
+class _FakeOperacaoPool:
+    def connection(self):
+        conn = MagicMock()
+        conn.__enter__.return_value = conn
+        conn.cursor.return_value.__enter__.return_value = MagicMock()
+        return conn
+
+
+def _fake_graphql_retry_post(chamadas: list[str], falhar_metafield: dict[str, bool]):
+    def fake_post(_url, **kwargs):
+        query = kwargs["json"]["query"]
+        if "productCreate" in query:
+            chamadas.append("productCreate")
+            return MagicMock(
+                status_code=200,
+                json=lambda: {
+                    "data": {
+                        "productCreate": {
+                            "product": {
+                                "id": "gid://shopify/Product/901",
+                                "status": "DRAFT",
+                                "variants": {"nodes": [{"id": "gid://shopify/ProductVariant/1"}]},
+                            },
+                            "userErrors": [],
+                        }
+                    }
+                },
+            )
+        if "query ProductVariants" in query:
+            chamadas.append("queryVariants")
+            return MagicMock(
+                status_code=200,
+                json=lambda: {
+                    "data": {
+                        "product": {
+                            "id": "gid://shopify/Product/901",
+                            "variants": {"nodes": [{"id": "gid://shopify/ProductVariant/1"}]},
+                        }
+                    }
+                },
+            )
+        if "productVariantsBulkUpdate" in query:
+            chamadas.append("variantUpdate")
+            return MagicMock(
+                status_code=200,
+                json=lambda: {"data": {"productVariantsBulkUpdate": {"productVariants": [], "userErrors": []}}},
+            )
+        chamadas.append("metafieldsSet")
+        if falhar_metafield["ativo"]:
+            return MagicMock(status_code=500, text="erro temporario")
+        return MagicMock(
+            status_code=200,
+            json=lambda: {"data": {"metafieldsSet": {"metafields": [], "userErrors": []}}},
+        )
+
+    return fake_post
+
+
+def test_falha_em_metafield_preserva_product_id_e_retry_nao_duplica_rascunho(monkeypatch) -> None:
+    from src import operacao
+
+    bundle = _sample_bundle()
+    estado_db: dict[str, str | None] = {"shopify_product_id": None}
+    chamadas_graphql: list[str] = []
+    lembrados: list[dict] = []
+
+    oferta_base = {
+        "oferta_id": 901,
+        "tipo": "exportar_shopify",
+        "nicho": "Suporte Monitor",
+        "copy_texto": "Copy <script>x</script>",
+        "venda_brl": Decimal("149.90"),
+        "cogs_usd": Decimal("9.50"),
+        "ciclo_recompra_dias": 0,
+        "pontos_resgate": 150,
+        "provas_sociais": [],
+        "oferta_hormozi_json": bundle.oferta_hormozi.model_dump(),
+        "objecoes_belfort_json": [item.model_dump() for item in bundle.objecoes_belfort],
+    }
+
+    monkeypatch.setattr(operacao, "_pool", lambda: _FakeOperacaoPool())
+    monkeypatch.setattr(
+        operacao,
+        "_oferta_do_evento",
+        lambda _cur, corpo: {**oferta_base, **corpo, "shopify_product_id": estado_db["shopify_product_id"]},
+    )
+    monkeypatch.setattr(
+        operacao,
+        "_registrar_exportacao_shopify",
+        lambda _oferta_id, pid: estado_db.__setitem__("shopify_product_id", pid),
+    )
+    monkeypatch.setattr(operacao, "_lembrar_corpo", lambda _eid, corpo: lembrados.append(dict(corpo)))
+
+    falhar_metafield = {"ativo": True}
+    exporter = ShopifyGraphQLExporter(
+        shop_domain="minha-loja.myshopify.com",
+        admin_token="shpat_test",
+        http_post=_fake_graphql_retry_post(chamadas_graphql, falhar_metafield),
+    )
+    monkeypatch.setattr(ShopifyGraphQLExporter, "from_env", classmethod(lambda cls: exporter))
+
+    with pytest.raises(ShopifyExportError):
+        operacao._enriquecer(10, {"oferta_id": 901, "tipo": "exportar_shopify"}, loja=True)
+
+    assert estado_db["shopify_product_id"] == "gid://shopify/Product/901"
+    assert lembrados == []
+
+    falhar_metafield["ativo"] = False
+    enriquecido = operacao._enriquecer(10, {"oferta_id": 901, "tipo": "exportar_shopify"}, loja=True)
+
+    assert enriquecido["loja_produto_id"] == "gid://shopify/Product/901"
+    assert chamadas_graphql.count("productCreate") == 1
+    assert chamadas_graphql == [
+        "productCreate",
+        "variantUpdate",
+        "metafieldsSet",
+        "queryVariants",
+        "variantUpdate",
+        "metafieldsSet",
+    ]
+    assert len(lembrados) == 1
+
+
+def test_resolve_and_validate_url_usa_ip_pinning_sem_segunda_resolucao_dns(monkeypatch) -> None:
+    import socket
+
+    import urllib3.util.connection as conexao_urllib
+    from src.qualification.link_authenticator import resolve_and_validate_url
+
+    consultas: list[str] = []
+
+    def fake_getaddrinfo(host, _port, *_args, **_kwargs):
+        consultas.append(host)
+        if host == "aliexpress.com":
+            ip = "1.1.1.1" if consultas.count("aliexpress.com") == 1 else "169.254.169.254"
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0))]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (host, 0))]
+
+    destinos: list[str] = []
+
+    def fake_create_connection(address, *_args, **_kwargs):
+        destinos.append(address[0])
+        raise OSError("sem rede")
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(conexao_urllib, "create_connection", fake_create_connection)
+
+    canonical, erro = resolve_and_validate_url("https://aliexpress.com/e/_shortlink")
+
+    assert canonical is None
+    assert erro is not None and "Falha de rede" in erro
+    assert destinos == ["1.1.1.1"]
+    assert consultas.count("aliexpress.com") == 1
+
+
+def test_resolve_and_validate_url_preserva_sni_e_tls_verify_true(monkeypatch) -> None:
+    import socket
+    import ssl
+
+    import urllib3.connection as conexao_https
+    import urllib3.util.connection as conexao_urllib
+    from src.qualification.link_authenticator import resolve_and_validate_url
+
+    def fake_getaddrinfo(host, _port, *_args, **_kwargs):
+        if host == "aliexpress.com":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", 0))]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (host, 0))]
+
+    vistos: dict[str, str] = {}
+
+    def fake_wrap(**kwargs):
+        vistos["sni"] = kwargs["server_hostname"]
+        vistos["hostname"] = kwargs["assert_hostname"]
+        raise ssl.SSLCertVerificationError("certificado invalido")
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(conexao_urllib, "create_connection", lambda *_a, **_kw: MagicMock())
+    monkeypatch.setattr(conexao_https, "_ssl_wrap_socket_and_match_hostname", fake_wrap)
+
+    canonical, erro = resolve_and_validate_url("https://aliexpress.com/item/1.html")
+
+    assert canonical is None
+    assert erro == "Certificado SSL inválido."
+    assert vistos == {"sni": "aliexpress.com", "hostname": "aliexpress.com"}
+
+
+def test_resolve_and_validate_url_recusa_ip_privado_no_primeiro_hop_e_em_redirect(monkeypatch) -> None:
+    import src.qualification.link_authenticator as link_auth
+
+    chamadas: list[tuple[str, str, str]] = []
+
+    def fake_abrir(url, hostname, ip, **_kwargs):
+        chamadas.append((url, hostname, ip))
+        resp = MagicMock(status_code=302, headers={"Location": "https://pt.aliexpress.com/item/1.html"})
+        return resp
+
+    monkeypatch.setattr(link_auth, "abrir_requisicao_fixada", fake_abrir)
+
+    # Primeiro hop resolvendo para loopback
+    canonical, erro = link_auth.resolve_and_validate_url(
+        "https://aliexpress.com/e/_short",
+        resolver=lambda _host: None,
+    )
+    assert canonical is None
+    assert erro is not None and "SSRF" in erro
+    assert chamadas == []
+
+    # Primeiro hop público redireciona para host cujo DNS devolve IP privado (rebinding)
+    def fake_resolver(host: str):
+        if host == "aliexpress.com":
+            return ["1.1.1.1"]
+        return None
+
+    canonical_redir, erro_redir = link_auth.resolve_and_validate_url(
+        "https://aliexpress.com/e/_short",
+        resolver=fake_resolver,
+    )
+    assert canonical_redir is None
+    assert erro_redir is not None and "SSRF" in erro_redir
+    assert chamadas == [("https://aliexpress.com/e/_short", "aliexpress.com", "1.1.1.1")]
