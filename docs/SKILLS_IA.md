@@ -56,3 +56,5 @@ A cada dois minutos, `tasks.qualification.revisar_concluidas` consulta até cinc
 O embedding reutiliza o vetor quando o hash do texto já existe. Isso não é context cache do Gemini. A extração e o ângulo seguem com `thinking_budget` 0, sem cache de contexto.
 
 `MODELO_JUIZ` vazio, ou igual ao modelo da extração, responde `sem_juiz` e não chama a API. Com outro modelo, a amostra fica em 2% das conclusões do dia. Um HTTP 429 interrompe o lote, apaga as amostras ainda sem parecer e não reagenda a tarefa. A chamada roda na `ai_multimodal_queue`. O Beat só enfileira.
+
+Na API do Gemini (`src/worker_ia.py`), apenas erros HTTP `4xx` definitivos (`400 <= codigo < 500` e `codigo != 429`) são tratados como erro permanente; `5xx` e `429` são transitórios. Em `gerar_angulos_em_teste`, um HTTP `429` interrompe o lote atual imediatamente para evitar cascata de cota.

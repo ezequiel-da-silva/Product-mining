@@ -16,6 +16,10 @@ description: Sobe o Compose, aplica migração em volume existente, gira senha d
 - A partir da migração `009`, `pipeline_writer` perde `DELETE` em `ofertas`. Só `lifecycle_writer` (celery-beat) apaga linha.
 - `secrets/gemini/GEMINI_API_KEY` vale para `worker-ia` e `dashboard-ui`. `secrets/r2/` vale para qualificação e lifecycle. Arquivo ausente ou vazio mantém o `.env`. Não dê credencial a serviço que não a usa. Shopify só no `celery-beat`.
 - Postgres e Redis não são publicados no host. Dashboard `127.0.0.1:8501`, Flower `127.0.0.1:5555`.
+- Redes do Compose: `dados` (`internal: true`), `borda` (saída dos workers e `ad-producer`) e `painel` (exclusiva para `dashboard-ui` + `postgres`, isolando o painel dos workers de raspagem). Nem `dashboard-ui` nem `postgres` ficam em `borda`.
+- `docker/streamlit.Dockerfile` mantém `--server.address=0.0.0.0` no contêiner para não quebrar o port-forward `127.0.0.1:8501:8501` do Docker/Rancher; o isolamento entre contêineres vem da rede `painel`.
+- `pgbouncer` (`edoburu/pgbouncer:1.22.0-p0`) roda com `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, `tmpfs` em `/tmp` (onde vivem `/tmp/pgbouncer/userlist.txt`, `pgbouncer.ini` e o socket `.s.PGSQL.6432`) e `healthcheck` via `pg_isready` sem senha em `argv`. Os 5 serviços dependentes (`worker-qualification`, `worker-trends`, `worker-ia`, `celery-beat`, `metricas`) exigem `condition: service_healthy`.
+- `redis` usa `healthcheck` autenticado via `REDISCLI_AUTH="$REDIS_PASSWORD"` (sem senha em `argv`).
 - `worker-trends` só consome `trends_queue`, sem segredo de Gemini, R2 ou Shopify. Trends não bloqueia a oferta.
 
 ## Mapa

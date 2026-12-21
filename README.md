@@ -7,9 +7,9 @@ Este projeto é uma arquitetura de nível Enterprise para extração, qualifica�
 - **Producer (Extrator):** Python + Playwright conectado via CDP a navegadores Anti-Detect. Interceptação direta de tráfego GraphQL (Zero Fingerprint) e mascaramento de automação (`playwright-stealth`).
 - **Message Broker:** Redis 7 + Celery para roteamento estrito e concorrência balanceada. Monitoramento via Flower.
 - **Storage Relacional e Vetorial:** PostgreSQL 16 com extensão `pgvector` e busca otimizada HNSW.
-- **Workers:** Qualificação, página de destino, agrupamento, busca de fornecedor, worker multimodal (Gemini + Jinja2) e ciclo de vida noturno.
+- **Workers:** Qualificação, página de destino, agrupamento, busca de fornecedor, Google Trends (`worker-trends`), worker multimodal (Gemini + Jinja2) e ciclo de vida noturno.
 - **CDN Privada:** Cloudflare R2 atuando como intermediário para evitar perda de mídia ("Link Rot") da Meta.
-- **Frontend / RAG:** Interface analítica reativa em Streamlit conectada a uma role `readonly` no banco, prevenindo injeções Text-to-SQL.
+- **Frontend / RAG:** Interface analítica reativa em Streamlit conectada com o papel `streamlit_readonly`: `SELECT` restrito às tabelas de leitura (`ofertas`, `oferta_vetor`, `preco_modelo_ia`, `falha_ia_definitiva`, `avaliacao_amostral`, `parametro_viabilidade`, `faixa_frete_nicho`, `loja_pixel`, `variacao_copy`, `financial_parameters` e `triagem_oferta`) e escrita controlada apenas em `triagem_oferta` (`SELECT, INSERT, UPDATE, DELETE` na triagem atômica) e `integracao_evento` (somente `INSERT` para intenções e pedido de exportação 1-clique Shopify), sem escrita em `ofertas`.
 - **DevSecOps & Qualidade:** Hooks de pré-commit (`pre-commit`), Linter ultra-rápido (`Ruff`), análise estática de segurança (`Bandit`) e testes unitários (`pytest`).
 
 ## 📁 Estrutura do Projeto
@@ -18,7 +18,8 @@ Este projeto é uma arquitetura de nível Enterprise para extração, qualifica�
 product_mining/
 ├── .github/                   # Pipelines de CI/CD (Linter e Segurança)
 ├── core/
-│   └── celery_app.py          # Configuração do Celery e roteamento de filas
+│   ├── celery_app.py          # Configuração do Celery e roteamento de filas
+│   └── http_seguro.py         # Proteção SSRF e IP pinning TLS/SNI/Host compartilhado
 ├── docker/
 │   ├── producer.Dockerfile    # Imagem do serviço de extração (Playwright)
 │   ├── streamlit.Dockerfile   # Imagem do painel analítico
@@ -26,6 +27,7 @@ product_mining/
 ├── docs/                      # SDD, skills da IA, acessibilidade e avaliação do agente
 ├── infra/
 │   ├── minerar.ps1            # Inicia ou pausa a varredura no Windows
+│   ├── cdp-bridge.ps1         # Ponte CDP restrita à sub-rede virtual do WSL/Rancher
 │   ├── init-db.sql            # DDL do PostgreSQL, índices pgvector e RBAC
 │   └── migrations/            # Migrações idempotentes aplicadas por apply-migrations.sh
 ├── prompts/                   # Skills do Gemini: persona, extração e ângulo A/B
@@ -33,11 +35,19 @@ product_mining/
 │   ├── producer.py            # Interceptação via Playwright CDP
 │   ├── worker_qualification.py
 │   ├── worker_ia.py           # Gemini, embedding e ângulo de teste
-│   ├── landing.py             # Preço público da página de destino
+│   ├── trends.py              # Worker Google Trends (trends_queue)
+│   ├── landing.py             # Preço público em HTTPS da página de destino
 │   ├── agrupamento.py         # Criativos do mesmo produto
 │   ├── sourcing.py            # COGS por busca reversa de imagem
 │   ├── provas_sociais.py      # Depoimentos de 5 estrelas
-│   └── dashboard.py           # Painel Streamlit
+│   ├── midia_r2.py            # URLs assinadas de mídia no Cloudflare R2
+│   ├── loja.py                # Gate de margem e rascunho REST Shopify
+│   ├── operacao.py            # Despacho de eventos e persistência shopify_product_id
+│   ├── integrations/
+│   │   └── shopify_exporter.py # Exportação DRAFT via Shopify Admin GraphQL
+│   ├── metricas.py            # Métricas Prometheus (:9108) na rede dados
+│   ├── lifecycle.py           # Decaimento e expiração em lotes com R2 pós-commit
+│   └── dashboard.py           # Painel Streamlit (rede painel, conexões curtas)
 ├── tests/                     # Suite de testes unitários (pytest)
 ├── .env.example               # Template das variáveis de ambiente
 ├── .pre-commit-config.yaml    # Configuração de ganchos de segurança e formatação
@@ -51,12 +61,13 @@ product_mining/
 ## ⚙️ Pré-requisitos
 
 1. **Docker Engine** (>= 20.10) e **Docker Compose** instalados.
-2. Navegador Anti-Detect (AdsPower, Dolphin{anty}, etc.) rodando na máquina hospedeira.
-   O producer conecta pelo CDP em `host.docker.internal` e na porta configurada. Não exponha
-   essa porta em `0.0.0.0`: o protocolo CDP controla o navegador, inclusive sessões e cookies.
-   Use um perfil anti-detect vazio, sem conta pessoal. Escute somente em `127.0.0.1` quando o
-   acesso vier de um túnel, ou somente no endereço da bridge Docker quando o contêiner precisar
-   alcançar o host. Bloqueie a porta para o restante da rede.
+2. Navegador Anti-Detect (AdsPower, Dolphin{anty}, etc.) ou Chrome dedicado rodando na máquina hospedeira.
+   O producer conecta pelo CDP em `host.docker.internal` e na porta configurada (`9222`). No Windows com
+   Rancher Desktop, `host.docker.internal` aponta para `CDP_BRIDGE_IP` (o IP do adaptador virtual
+   `vEthernet (WSL)` resolvido dinamicamente por `infra/cdp-bridge.ps1`, que aceita apenas `Loopback` +
+   a sub-rede exata desse adaptador). Não exponha a porta CDP em `0.0.0.0`: o protocolo CDP controla o
+   navegador, inclusive sessões e cookies. Use um perfil dedicado (`C:\chrome-dev-profile` no
+   `infra/minerar.ps1`), sem conta pessoal, e bloqueie a porta para o restante da rede.
 
 
 3. Python 3.11+ para execução de testes e linters locais.
@@ -141,8 +152,14 @@ Grave a mesma senha em `PIPELINE_DB_PASSWORD`, `LIFECYCLE_DB_PASSWORD` ou
 tmpfs e o próximo start gera o userlist de novo a partir do `.env`. Senhas colocadas nas
 URLs não podem conter `@`, `:`, `/` ou `#`, nem quebra de linha.
 
+O `pgbouncer` (`edoburu/pgbouncer:1.22.0-p0`) roda endurecido com `read_only: true`,
+`cap_drop: [ALL]`, `security_opt: [no-new-privileges:true]`, `tmpfs` em `/tmp` (onde ficam
+`/tmp/pgbouncer/userlist.txt`, `pgbouncer.ini` e o socket `.s.PGSQL.6432`) e `healthcheck`
+via `pg_isready` (sem senha em `argv`). Os cinco serviços dependentes (`worker-qualification`,
+`worker-trends`, `worker-ia`, `celery-beat` e `metricas`) só sobem após `condition: service_healthy`.
+
 ```bash
-docker compose up -d --no-deps --force-recreate pgbouncer worker-qualification worker-ia dashboard-ui celery-beat
+docker compose up -d --no-deps --force-recreate pgbouncer worker-qualification worker-trends worker-ia dashboard-ui celery-beat metricas
 ```
 
 ### Juiz de 2%
@@ -178,13 +195,16 @@ docker compose up -d --no-deps --force-recreate worker-qualification worker-ia c
 ```
 
 A referência persistida é a chave `videos/<id>.mp4`. A URL de playback nasce no diálogo
-e morre em 300 s. `CLOUDFLARE_R2_PUBLIC_URL` não entra mais na coluna. Objetos antigos
+e morre em 300 s (na exportação de imagens para a Shopify o TTL é de 6 h / `21600 s`). `CLOUDFLARE_R2_PUBLIC_URL` não entra mais na coluna. Objetos antigos
 gravados como URL pública continuam legíveis: a chave é reconhecida dentro da URL e
 assinada na leitura. O par `CLOUDFLARE_R2_ACCESS_KEY_PROXIMO` /
 `CLOUDFLARE_R2_SECRET_KEY_PROXIMO` fica disponível para rotação; a assinatura usa o par
 vigente. `infra/r2-deny-listbucket-anonimo.json` é só referência e não é aplicado na Cloudflare.
 
-O painel e o Flower continuam em `127.0.0.1:8501` e `127.0.0.1:5555`. `infra/Caddyfile`
+O painel e o Flower continuam em `127.0.0.1:8501` e `127.0.0.1:5555`. No Compose, o
+`dashboard-ui` roda isolado na rede dedicada `painel` (com `postgres`, sem compartilhar a
+rede `borda` com os workers de raspagem), usando conexões curtas por operação em
+`autocommit=False` e triagem atômica. `infra/Caddyfile`
 é uma camada opcional na frente desses binds, com os cabeçalhos de segurança. Ele não
 sobe no `docker compose up`. O dashboard assina o vídeo com a secret key que o compose
 já injeta em `dashboard-ui`; o volume `/run/secrets` desse serviço continua sendo o do Gemini.
@@ -246,6 +266,18 @@ A revisão que roda a cada dois minutos também busca o fornecedor de até cinco
 
 Em um volume que já existe, a migração `019_cogs_fornecedor_e_provas` cria essas colunas. Rode `./infra/apply-migrations.sh` antes de subir o worker novo.
 
+## Google Trends (`worker-trends` e `029_google_trends.sql`)
+
+O serviço `worker-trends` (`src/trends.py`) consome a fila dedicada `trends_queue` (`--concurrency=1`, sem credenciais de Gemini, R2 ou Shopify) e não bloqueia o avanço da oferta. O Beat agenda `tasks.qualification.consultar_trends` a cada 15 minutos (`crontab(minute="*/15")`).
+
+- **Lote e cadência:** consulta até `2` ofertas canônicas por rodada (`LOTE = 2`), já concluídas, com `score > 40`, `venda_brl` e `fornecedor_consultado_em` preenchidos, `termos_busca` válido e `trends_consultado_em` nulo, aguardando `30 s` (`PAUSA_SEGUNDOS = 30`) entre consultas.
+- **Série e selo:** consulta o primeiro termo via `pytrends` no Google Shopping Brasil (`geo="BR"`, `timeframe="today 12-m"`, `gprop="froogle"`, `retries=0`) e classifica `trends_selo` em `em_alta`, `estavel` ou `sazonal` (`em_alta` prevalece sobre `sazonal`).
+- **Tratamento de falhas:** HTTP `429` (`TooManyRequestsError`) interrompe o lote imediatamente **sem** gravar `trends_consultado_em`, deixando a oferta para o próximo agendamento; timeout, erro de rede ou série vazia gravam `trends_status = 'trends_indisponivel'` e seguem sem travar a fila.
+
+## Avaliação de risco CDC/Meta (`030_risco_cdc_meta.sql`)
+
+Na extração multimodal, o modelo preenche `nivel_risco` (`baixo`, `medio` ou `alto`; ofertas antigas permanecem `NULL`) e `alertas_risco` (`JSONB`, default `'[]'`) apenas quando há evidência concreta no criativo (`regulatorio`, `garantia_sem_lastro`, `alegacao_saude`, `atributo_pessoal`, `marca_copia`), e o validador recalcula `nivel_risco` a partir dos alertas encontrados. No painel Streamlit, o filtro padrão oculta ofertas de risco `alto` e exige confirmação explícita para exibi-las.
+
 ## Shopify: rascunho e token automático
 
 O minerador fala só com a Shopify. O fluxo é: Minerador → produto em DRAFT na Shopify (preço, imagens e os 5 metafields `custom.*`) → uma pessoa revisa e muda para ACTIVE → a Shopify dispara o webhook `products/update` → o `next-dato` sincroniza o DatoCMS. O minerador não guarda segredo de webhook, DatoCMS nem URL do site.
@@ -260,15 +292,15 @@ SHOPIFY_API_SECRET_KEY=shpss_...
 LOJA_DESTINO=shopify
 ```
 
-O token Admin é obtido por OAuth `client_credentials` e renovado sozinho, dez minutos antes de expirar. Se `SHOPIFY_ADMIN_TOKEN` (`shpat_`) estiver definido, ele tem prioridade. `LOJA_SHOPIFY_DOMINIO` segue valendo como alternativa a `SHOPIFY_STORE_DOMAIN`. Só o `celery-beat` recebe essas variáveis. Depois de mudar o `.env`, reconstrua só ele: `docker.exe compose up -d --no-deps --build celery-beat`.
+O token Admin é obtido por OAuth `client_credentials` e renovado sozinho, dez minutos antes de expirar. Se `SHOPIFY_ADMIN_TOKEN` (`shpat_`) estiver definido, ele tem prioridade. `LOJA_SHOPIFY_DOMINIO` segue valendo como alternativa a `SHOPIFY_STORE_DOMAIN`, sempre validado para `https://*.myshopify.com` (sem userinfo, porta explícita ou redirects). As descrições passam por escape HTML e o fluxo GraphQL persiste `shopify_product_id` logo após `productCreate` para retomar variantes/metafields em caso de retry sem duplicar o rascunho. Só o `celery-beat` recebe essas variáveis. Depois de mudar o `.env`, reconstrua só ele: `docker compose up -d --no-deps --build celery-beat`.
 
 ## Reavaliar as pendentes
 
 Loja é reconhecida por plataforma (`shopify`, `yampi`, `cartpanda`...) ou por caminho de produto (`/products/`, `/produto/`, `/collections/`). Bilheteria e evento zeram o score. Instagram, WhatsApp e marketplace ficam no teto de 10. Para reaplicar essas regras às ofertas já capturadas e mandar um lote ao Gemini:
 
-```
-docker.exe exec spy_worker_qualification python -m src.reprocesso_funil --lote 50            # simulação
-docker.exe exec spy_worker_qualification python -m src.reprocesso_funil --lote 50 --aplicar  # grava e despacha
+```bash
+docker compose exec worker-qualification python -m src.reprocesso_funil --lote 50            # simulação
+docker compose exec worker-qualification python -m src.reprocesso_funil --lote 50 --aplicar  # grava e despacha
 ```
 
 A análise exige cota do Gemini. Na camada gratuita o limite é de 20 chamadas por dia por modelo; acima disso as tarefas voltam com erro 429.
@@ -276,22 +308,25 @@ A análise exige cota do Gemini. Na camada gratuita o limite é de 20 chamadas p
 ## Expiração de ofertas fracas
 
 Todos os dias, às 03:00, o contêiner `celery-beat` remove ofertas com score abaixo de 40
-cuja última captura tem mais de 30 dias. O vídeo exclusivo é apagado do R2 antes da linha.
-Essa exclusão de mídia é irreversível. Um arquivo ainda referenciado por outra oferta é
-preservado. A linha é relida sob lock antes de expirar, portanto uma recaptura concorrente
-não remove uma oferta que deixou de atender aos critérios. Se a remoção no R2 falhar, a linha
-permanece para a tentativa seguinte.
+cuja última captura tem mais de 30 dias, em lotes curtos (`TAMANHO_LOTE_EXPIRACAO = 50`).
+Dentro de uma transação curta no Postgres, a linha é relida sob lock (`FOR UPDATE SKIP LOCKED`),
+as chaves exclusivas de mídia (não referenciadas por outra oferta) são coletadas e o `DELETE`
+SQL recebe `commit()`. A exclusão no R2 acontece somente fora da transação (após o `commit()`),
+com tratamento de erro isolado por chave: uma falha no R2 registra `warning` e continua removendo
+as demais chaves sem desfazer o banco. Essa exclusão de mídia é irreversível. Se o volume de
+limpeza ou de exportação Shopify crescer, recomenda-se separar o scheduler `celery beat` do
+worker da `lifecycle_queue` (hoje compartilhados com `--concurrency=1`).
 
 
 
 ## 🛠️ Comandos Úteis e Diagnóstico (Day-1 e Day-2)
 
 * **Acessar Interfaces Locais:**
-* **Dashboard Analítico:** [http://localhost:8501](http://localhost:8501)
-* **Monitoramento Celery (Flower):** [http://localhost:5555](http://localhost:5555)
+* **Dashboard Analítico:** [http://127.0.0.1:8501](http://127.0.0.1:8501)
+* **Monitoramento Celery (Flower):** [http://127.0.0.1:5555](http://127.0.0.1:5555)
 
 
-* **Iniciar a mineração (Windows):** o painel em [http://localhost:8501](http://localhost:8501) só filtra ofertas já analisadas. A varredura começa no PowerShell, na pasta do projeto, com o Rancher Desktop aberto. O script abre o Chrome na porta 9222 com o perfil `C:\chrome-dev-profile`, leva a aba à Biblioteca de Anúncios (país BR, anúncios ativos, frase exata) e sobe somente o `ad-producer`.
+* **Iniciar a mineração (Windows):** o painel em [http://127.0.0.1:8501](http://127.0.0.1:8501) só filtra ofertas já analisadas. A varredura começa no PowerShell, na pasta do projeto, com o Rancher Desktop aberto. O script abre o Chrome na porta `9222` com `--remote-debugging-port=9222` e `--user-data-dir=C:\chrome-dev-profile`, garante a ponte `infra/cdp-bridge.ps1` (atualizando `CDP_BRIDGE_IP` no `.env`), leva a aba à Biblioteca de Anúncios (país BR, anúncios ativos, frase exata) e sobe somente o `ad-producer`.
 
 ```powershell
 .\infra\minerar.ps1 -Term "skin care"
@@ -305,39 +340,52 @@ A conclusão aparece como `Varredura no ar: Modo Stealth ativado.` Enquanto o ex
 .\infra\minerar.ps1 -Pausar
 ```
 
+* **Diagnóstico rápido do `ad-producer` (CDP):**
+  - `ECONNRESET` em loop: o Chrome está fechado ou foi aberto sem `--remote-debugging-port=9222` e `--user-data-dir=C:\chrome-dev-profile`. Quando não estiver minerando, pause o extrator com `docker compose stop ad-producer`.
+  - `aba_ausente`: abra e mantenha logada a aba da Biblioteca de Anúncios do Facebook nesse perfil dedicado (`C:\chrome-dev-profile`).
+
 * **Verificar Logs do Extrator:**
 ```bash
 docker compose logs -f ad-producer
-
 ```
 
 
 * **Verificar filas do Celery no terminal:**
 ```bash
-docker compose logs worker-ia worker-qualification | grep -E "boot steps|ready"
-
+# Linux / bash
+docker compose logs worker-ia worker-qualification worker-trends celery-beat | grep -E "boot steps|ready"
+```
+```powershell
+# PowerShell
+docker compose logs worker-ia worker-qualification worker-trends celery-beat | Select-String -Pattern "boot steps|ready"
 ```
 
 
-* **Auditoria da memória do Redis (Prevenção de OOM):**
+* **Auditoria da memória do Redis (Prevenção de OOM, sem expor senha em `argv`/histórico):**
 ```bash
-docker compose exec redis redis-cli -a <SUA_SENHA_REDIS> info memory | grep -E "maxmemory_human|maxmemory_policy"
-
+# Linux / bash
+docker compose exec redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli info memory' | grep -E "maxmemory_human|maxmemory_policy"
+```
+```powershell
+# PowerShell
+docker compose exec redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli info memory' | Select-String -Pattern "maxmemory_human|maxmemory_policy"
 ```
 
 
 * **Verificar banco de dados e índice Vetorial:**
 ```bash
 docker compose exec postgres psql -U spy_admin -d mineracao_fb -c "\d ofertas"
-
 ```
 
 
-* **Backup Manual do Banco (com pgvector):**
+* **Backup Manual do Banco fora do volume (seguro para binário em Linux e PowerShell 5.1):**
 ```bash
-docker compose exec postgres pg_dump -U spy_admin -d mineracao_fb -F c -b -v -f /var/lib/postgresql/data/backup_mineracao.dump
-
+docker compose exec postgres pg_dump -U spy_admin -d mineracao_fb -Fc -b -v -f /tmp/backup_mineracao.dump
+docker compose cp postgres:/tmp/backup_mineracao.dump ./backup_mineracao.dump
+docker compose exec postgres rm -f /tmp/backup_mineracao.dump
 ```
+
+Teste o restore periodicamente em uma base descartável (`pg_restore`) para confirmar que o arquivo `.dump` está íntegro e recuperável.
 
 
 
@@ -347,6 +395,6 @@ O aquecimento continua manual. O producer não abre perfil, não simula carrinho
 
 * **D1 a D3:** A pessoa cadastra a conta no IP móvel e navega por conta própria, com o perfil isolado no anti-detect.
 * **D4 e D5:** A pessoa visita as lojas do nicho no mesmo navegador. O software não clica em carrinho nem abandona checkout.
-* **D7 em diante:** No Windows, `.\infra\minerar.ps1 -Term "..."` abre o Chrome de depuração, posiciona a Biblioteca e sobe o extrator. O `ad-producer` só lê essa aba. Se ela some ou a sessão cai no login, ele grava `sessao:estado` e para de publicar. A retomada é humana.
+* **D7 em diante:** No Windows, `.\infra\minerar.ps1 -Term "..."` abre o Chrome de depuração, sobe `infra/cdp-bridge.ps1` (escutando apenas no adaptador virtual WSL/Rancher e restringindo origens a `Loopback` + sub-rede exata desse adaptador, recusando LAN/Wi-Fi), posiciona a Biblioteca e sobe o extrator. O `ad-producer` só lê essa aba. Se ela some ou a sessão cai no login, ele grava `sessao:estado` e para de publicar. A retomada é humana.
 
 O que o código faz e o que continua manual está em `docs/FRONTEIRAS.md`.

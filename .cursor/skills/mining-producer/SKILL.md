@@ -8,6 +8,7 @@ description: Opera o producer CDP da Biblioteca de Anúncios, a classificação 
 ## Invariantes
 
 - `CDP_HOST` só aceita `host.docker.internal`. Outro host levanta `ValueError`. Porta padrão `9222`.
+- `infra/cdp-bridge.ps1` resolve dinamicamente o adaptador virtual WSL/Rancher (`vEthernet (WSL*)` ou `*Rancher*`) obtendo `IPAddress` e `PrefixLength`, e aceita apenas `Loopback` + sub-rede exata desse adaptador (sem permissões amplas para `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, recusando LAN/Wi-Fi).
 - Uma única aba em `https://www.facebook.com/ads/library`, ou exatamente uma aba que contenha `CDP_TARGET_URL`.
 - `classificar_sessao`: uma aba da Biblioteca → `ok`; URL com `checkpoint` ou `/login` → `sessao_pedida`; resto → `aba_ausente`. Só `ok` publica anúncio.
 - Estado em Redis `sessao:estado`, TTL 15 minutos (`TTL_SEGUNDOS` 900).

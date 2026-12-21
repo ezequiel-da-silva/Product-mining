@@ -10,6 +10,8 @@ Roteador. Não substitui `docs/` nem o README. Abra o doc citado só quando a ta
 - Produto na Shopify nasce DRAFT. Credencial Shopify só no `celery-beat`. Sem segredo de webhook, DatoCMS ou URL do site.
 - Sem cliente AdsPower ou Dolphin, sem add-to-cart sintético, sem pedido simulado.
 - Extração, ângulo e variações usam `thinking_budget` 0. Não há context cache do Gemini. O cache que existe é embedding por hash de texto.
+- Requisições HTTP(S) de landing, autenticação de fornecedor e download de vídeo passam por `core/http_seguro.py` (DNS único + IP pinning preservando SNI/TLS `verify=True`/Host). Qualificação, leitura de preço e vídeo exigem `https://` sem downgrade.
+- `dashboard-ui` fica isolado na rede `painel` (fora de `borda`) e usa conexões curtas em `autocommit=False` com triagem atômica. `src/lifecycle.py` apaga objetos no R2 somente após `conn.commit()` no Postgres.
 - Cada serviço só recebe o segredo que usa. Arquivo não vazio em `secrets/gemini/` ou `secrets/r2/` substitui a variável daquele serviço.
 - Commits: Conventional Commits (`feat`, `fix`, `docs`, `refactor`, `chore`).
 
@@ -37,6 +39,8 @@ Abra a skill do domínio antes de editar:
 ## Sem skill própria
 
 - Dashboard: `src/dashboard.py`, `docs/ACCESSIBILITY.md`
+- HTTP seguro e IP pinning: `core/http_seguro.py`, `docs/SDD.md`
+- Expiração noturna e R2 pós-commit: `src/lifecycle.py`, `docs/SDD.md`
 - Egress e métricas: `src/egress_pausa.py`, `src/metricas.py`, `docs/FRONTEIRAS.md` §5
 - Agrupamento e sourcing: `src/agrupamento.py`, `src/sourcing.py`, `src/fornecedor.py`
 
