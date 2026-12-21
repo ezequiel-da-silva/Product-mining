@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -176,6 +177,11 @@ class ShopifyExportError(RuntimeError):
     pass
 
 
+def _escape_description_html(texto: str) -> str:
+    normalizado = str(texto or "").replace("\r\n", "\n").replace("\r", "\n")
+    return html.escape(normalizado, quote=True).replace("\n", "<br>")
+
+
 def build_metafields_input(owner_id: str, payload: ShopifyExportPayload) -> list[dict[str, str]]:
     """Monta os 5 metafields exatos exigidos pelo storefront next-dato."""
     return [
@@ -290,7 +296,7 @@ class ShopifyGraphQLExporter:
             {
                 "input": {
                     "title": payload.title,
-                    "descriptionHtml": payload.description_html,
+                    "descriptionHtml": _escape_description_html(payload.description_html),
                     "status": "DRAFT",
                 },
                 "media": media or None,

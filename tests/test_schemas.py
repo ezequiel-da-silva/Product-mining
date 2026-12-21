@@ -234,9 +234,7 @@ def test_risco_recalcula_nivel_a_partir_dos_alertas():
 
 def test_risco_rejeita_tipo_e_trecho_invalidos():
     with pytest.raises(ValidationError):
-        AnaliseAnuncioSchema(
-            **_base_analise(alertas_risco=[{"tipo": "outro", "trecho_ou_motivo": "motivo"}])
-        )
+        AnaliseAnuncioSchema(**_base_analise(alertas_risco=[{"tipo": "outro", "trecho_ou_motivo": "motivo"}]))
     with pytest.raises(ValidationError):
         AnaliseAnuncioSchema(
             **_base_analise(
@@ -249,9 +247,7 @@ def test_risco_rejeita_tipo_e_trecho_invalidos():
             )
         )
     marca = AnaliseAnuncioSchema(
-        **_base_analise(
-            alertas_risco=[{"tipo": "marca_copia", "trecho_ou_motivo": "  Emblema BMW  na  capa  "}]
-        )
+        **_base_analise(alertas_risco=[{"tipo": "marca_copia", "trecho_ou_motivo": "  Emblema BMW  na  capa  "}])
     )
     assert marca.nivel_risco == "alto"
     assert marca.alertas_risco[0].trecho_ou_motivo == "Emblema BMW na capa"

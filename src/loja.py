@@ -1,5 +1,6 @@
 """Rascunho na Shopify. Sem token, a triagem segue só com o webhook."""
 
+import html
 import os
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
@@ -10,6 +11,11 @@ from src.landing import host_publico
 from src.midia_r2 import extrair_chave, url_leitura
 
 MARKUP_PADRAO = Decimal("1.00")
+
+
+def _html_seguro(texto: object, limite: int = 5000) -> str:
+    bruto = str(texto or "")[:limite].replace("\r\n", "\n").replace("\r", "\n")
+    return html.escape(bruto, quote=True).replace("\n", "<br>")
 
 
 def _markup() -> Decimal:
@@ -80,7 +86,7 @@ def rascunho_shopify(oferta: dict) -> str | None:
     corpo = {
         "product": {
             "title": str(oferta.get("nicho") or "Oferta")[:255],
-            "body_html": str(oferta.get("copy_texto") or "")[:5000],
+            "body_html": _html_seguro(oferta.get("copy_texto")),
             "status": "draft",
             "variants": [{"price": str(vendido), "sku": f"oferta-{identificador_oferta}"}],
             "images": [{"src": url} for url in fotos_assinadas(oferta.get("provas_sociais"))],

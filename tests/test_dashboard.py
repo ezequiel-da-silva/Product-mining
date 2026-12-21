@@ -453,9 +453,7 @@ def test_filtro_de_nicho_nao_interpola_o_valor():
     instante = datetime(2026, 10, 27, tzinfo=timezone.utc)
     conexao, cursor_db = _conexao_com_linhas([])
 
-    consultar_ofertas_recentes(
-        conexao, (instante, 9), filtro=nicho, filtro_risco=FILTRO_RISCO_TODOS
-    )
+    consultar_ofertas_recentes(conexao, (instante, 9), filtro=nicho, filtro_risco=FILTRO_RISCO_TODOS)
 
     consulta, parametros = cursor_db.execute.call_args.args
     assert "nicho = %s" in consulta
@@ -467,9 +465,7 @@ def test_busca_com_filtro_de_nota_preserva_o_cursor_vetorial():
     vetor = [0.1] * DIMENSAO_EMBEDDING
     conexao, cursor_db = _conexao_com_linhas([])
 
-    consultar_ofertas_por_similaridade(
-        conexao, vetor, (0.25, 50), filtro=FILTRO_NOTA, filtro_risco=FILTRO_RISCO_TODOS
-    )
+    consultar_ofertas_por_similaridade(conexao, vetor, (0.25, 50), filtro=FILTRO_NOTA, filtro_risco=FILTRO_RISCO_TODOS)
 
     consulta, parametros = cursor_db.execute.call_args.args
     assert "score >= %s" in consulta

@@ -141,6 +141,43 @@ def test_rascunho_sem_margem_positiva_nao_chama_a_loja(monkeypatch):
     assert chamadas == []
 
 
+def test_rascunho_shopify_escapa_html_na_copy(monkeypatch):
+    from src import loja
+
+    monkeypatch.setenv("LOJA_DESTINO", "shopify")
+    monkeypatch.setattr(loja, "ler_segredo", lambda nome: "tok" if "TOKEN" in nome else "minhaloja.myshopify.com")
+    monkeypatch.setattr(loja, "_loja_publica", lambda host: host)
+    enviado: dict = {}
+
+    class _Resposta:
+        status_code = 201
+
+        def json(self):
+            return {"product": {"id": 99}}
+
+    def falso_post(_url, **kwargs):
+        enviado.update(kwargs["json"])
+        return _Resposta()
+
+    monkeypatch.setattr(loja.requests, "post", falso_post)
+    identificador = loja.rascunho_shopify(
+        {
+            "id": 7,
+            "nicho": "Casa",
+            "copy_texto": 'Oferta!\n<script>alert(1)</script><img src="x" onerror=alert(2)>',
+            "venda_brl": "80",
+            "margem_liquida_brl": "20",
+        }
+    )
+    assert identificador == "99"
+    body_html = enviado["product"]["body_html"]
+    assert "<script>" not in body_html
+    assert "<img" not in body_html
+    assert "Oferta!<br>" in body_html
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body_html
+    assert "&lt;img src=&quot;x&quot; onerror=alert(2)&gt;" in body_html
+
+
 def test_status_aceita_descarte_local():
     raiz = Path(__file__).resolve().parents[1]
     init = (raiz / "infra" / "init-db.sql").read_text()

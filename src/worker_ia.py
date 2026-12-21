@@ -769,7 +769,7 @@ def _erro_permanente(erro: Exception) -> bool:
     if isinstance(erro, (ValueError, json.JSONDecodeError)):
         return True
     codigo = getattr(erro, "code", None)
-    return isinstance(erro, ClientError) and isinstance(codigo, int) and codigo != 429
+    return isinstance(erro, ClientError) and isinstance(codigo, int) and 400 <= codigo < 500 and codigo != 429
 
 
 def _erro_configuracao(erro: Exception) -> bool:
@@ -1381,7 +1381,13 @@ def gerar_angulos_em_teste():
         try:
             if _gerar_angulo(oferta):
                 gerados += 1
-        except Exception:
+        except Exception as erro:
+            if _cota_esgotada(erro):
+                logger.warning(
+                    "Cota do Gemini esgotada ao gerar ângulo da oferta %s. Lote interrompido.",
+                    oferta.get("id"),
+                )
+                return {"status": "cota", "gerados": gerados, "candidatas": len(ofertas)}
             logger.exception("Falha ao gerar o ângulo da oferta %s.", oferta.get("id"))
     return {"gerados": gerados, "candidatas": len(ofertas)}
 

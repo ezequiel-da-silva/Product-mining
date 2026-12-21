@@ -1007,3 +1007,41 @@ def test_chave_sem_credencial_nao_baixa(monkeypatch):
             _baixar_video_temporario("videos/ad-1.mp4")
 
     get_video.assert_not_called()
+
+
+@pytest.mark.parametrize("codigo", [500, 502, 503, 504, 429])
+def test_erro_permanente_retenta_5xx_e_429(codigo):
+    import src.worker_ia as worker
+
+    assert worker._erro_permanente(ClientError(codigo, {"error": {"message": "transitorio"}})) is False
+
+
+@pytest.mark.parametrize("codigo", [400, 404])
+def test_erro_permanente_marca_4xx_definitivo(codigo):
+    import src.worker_ia as worker
+
+    assert worker._erro_permanente(ClientError(codigo, {"error": {"message": "definitivo"}})) is True
+
+
+def test_gerar_angulos_em_teste_interrompe_lote_no_429(monkeypatch):
+    import src.worker_ia as worker
+
+    ofertas = [{"id": 1}, {"id": 2}, {"id": 3}]
+    cursor = MagicMock()
+    cursor.fetchall.return_value = ofertas
+    _pool(monkeypatch, cursor)
+
+    chamadas: list[int] = []
+
+    def falso_gerar(oferta):
+        chamadas.append(int(oferta["id"]))
+        if oferta["id"] == 2:
+            raise ClientError(429, {"error": {"message": "quota"}})
+        return True
+
+    monkeypatch.setattr(worker, "_gerar_angulo", falso_gerar)
+
+    resultado = worker.gerar_angulos_em_teste()
+
+    assert resultado == {"status": "cota", "gerados": 1, "candidatas": 3}
+    assert chamadas == [1, 2]

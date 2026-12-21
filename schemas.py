@@ -253,13 +253,7 @@ class AnaliseAnuncioSchema(BaseModel):
         limpos: list[str] = []
         for bruto in self.termos_busca:
             texto = " ".join(str(bruto).split())
-            if (
-                not texto
-                or len(texto) < 2
-                or len(texto) > 40
-                or "://" in texto
-                or texto.casefold().startswith("www.")
-            ):
+            if not texto or len(texto) < 2 or len(texto) > 40 or "://" in texto or texto.casefold().startswith("www."):
                 raise ValueError("termo de busca tem de 2 a 40 caracteres e não é URL")
             limpos.append(texto)
         if not 1 <= len(limpos) <= 2:

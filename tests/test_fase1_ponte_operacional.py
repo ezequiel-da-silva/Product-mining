@@ -436,3 +436,56 @@ def test_graphql_401_descarta_token_e_repete_uma_vez(ambiente_oauth, monkeypatch
     assert exporter._graphql("query { x }", {}) == {"ok": True}
     assert tokens_usados == ["shpat_velho", "shpat_fresco"]
     assert oauth.call_count == 2
+
+
+def test_graphql_escapa_html_em_description_html() -> None:
+    bundle = _sample_bundle()
+    payload = ShopifyExportPayload(
+        oferta_id=900,
+        title="Suporte Monitor",
+        description_html='Linha 1\n<script>alert(1)</script><img src="x" onerror=alert(2)>',
+        price_brl=Decimal("149.90"),
+        sku="OFERTA-900",
+        image_urls=(),
+        oferta_hormozi=bundle.oferta_hormozi,
+        objecoes_belfort=tuple(bundle.objecoes_belfort),
+        cogs_usd=Decimal("9.50"),
+        ciclo_recompra_dias=0,
+        pontos_resgate=150,
+    )
+    fake_post = MagicMock(
+        side_effect=[
+            MagicMock(
+                status_code=200,
+                json=lambda: {
+                    "data": {
+                        "productCreate": {
+                            "product": {
+                                "id": "gid://shopify/Product/900",
+                                "status": "DRAFT",
+                                "variants": {"nodes": []},
+                            },
+                            "userErrors": [],
+                        }
+                    }
+                },
+            ),
+            MagicMock(
+                status_code=200,
+                json=lambda: {"data": {"metafieldsSet": {"metafields": [], "userErrors": []}}},
+            ),
+        ]
+    )
+    exporter = ShopifyGraphQLExporter(
+        shop_domain="minha-loja.myshopify.com",
+        admin_token="shpat_test",
+        http_post=fake_post,
+    )
+    exporter.export_draft_product(payload)
+    variaveis = fake_post.call_args_list[0].kwargs["json"]["variables"]
+    desc = variaveis["input"]["descriptionHtml"]
+    assert "<script>" not in desc
+    assert "<img" not in desc
+    assert "Linha 1<br>" in desc
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in desc
+    assert "&lt;img src=&quot;x&quot; onerror=alert(2)&gt;" in desc

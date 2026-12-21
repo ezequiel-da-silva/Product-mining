@@ -1269,9 +1269,7 @@ def _carregar_proxima_pagina(
             filtro_risco,
         )
     else:
-        ofertas, tem_mais = consultar_ofertas_recentes(
-            conn, cursor, filtro, ocultar_descartadas, filtro_risco
-        )
+        ofertas, tem_mais = consultar_ofertas_recentes(conn, cursor, filtro, ocultar_descartadas, filtro_risco)
 
     _enriquecer_grupos(conn, ofertas)
     st.session_state["ofertas_resultados"].extend(ofertas)
