@@ -374,12 +374,21 @@ def buscar_preco(url: str) -> PrecoLido | None:
 
 
 MIN_CORPO_PAGINA = 800
-_MARCAS_BLOQUEIO = (
+MAX_CORPO_INTERSTITIAL = 50_000
+_MARCAS_INTERSTITIAL_INEQUIVOCAS = (
+    "__cf_chl_opt",
+    "cf-challenge-form",
+    "/cdn-cgi/challenge-platform",
+    "<title>just a moment",
+    "<title>attention required",
+)
+_MARCAS_CAPTCHA_CURTO = (
     "cf-turnstile",
     "challenges.cloudflare.com",
     "g-recaptcha",
     "hcaptcha",
     "just a moment",
+    "attention required",
 )
 _PRODUTO_SHOPIFY = re.compile(r"/products/([^/?#]+)")
 
@@ -416,19 +425,28 @@ def _preco_meta(html: str) -> PrecoLido | None:
     return None
 
 
-def _pagina_bloqueada(html: str) -> bool:
-    if len(html.encode("utf-8")) < MIN_CORPO_PAGINA:
+def _pagina_bloqueada(html: str, *, tem_preco_estruturado: bool = False) -> bool:
+    tamanho = len(html.encode("utf-8"))
+    if tamanho < MIN_CORPO_PAGINA:
         return True
     texto = html.casefold()
-    return any(marca in texto for marca in _MARCAS_BLOQUEIO)
+    if any(marca in texto for marca in _MARCAS_INTERSTITIAL_INEQUIVOCAS):
+        return True
+    if tamanho < MAX_CORPO_INTERSTITIAL and not tem_preco_estruturado:
+        return any(marca in texto for marca in _MARCAS_CAPTCHA_CURTO)
+    return False
 
 
 def classificar_pagina(html: str) -> LeituraPagina:
     """Corpo curto ou desafio vira bloqueado. JSON-LD e meta divergentes não gravam preço."""
-    if not isinstance(html, str) or _pagina_bloqueada(html):
+    if not isinstance(html, str):
+        return LeituraPagina("bloqueado")
+    if len(html.encode("utf-8")) < MIN_CORPO_PAGINA:
         return LeituraPagina("bloqueado")
     json_ld = _preco_json_ld(html)
     meta = _preco_meta(html)
+    if _pagina_bloqueada(html, tem_preco_estruturado=(json_ld is not None or meta is not None)):
+        return LeituraPagina("bloqueado")
     if json_ld is not None and meta is not None and (json_ld.valor != meta.valor or json_ld.moeda != meta.moeda):
         return LeituraPagina("divergente")
     if json_ld is not None:

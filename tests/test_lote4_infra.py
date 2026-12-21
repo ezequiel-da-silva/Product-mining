@@ -40,7 +40,7 @@ def test_servicos_dependentes_do_pgbouncer_exigem_service_healthy() -> None:
         "worker-qualification",
         "worker-trends",
         "worker-ia",
-        "celery-beat",
+        "worker-lifecycle",
         "metricas",
     }
     for nome in dependentes:

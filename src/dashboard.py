@@ -556,6 +556,94 @@ def _mostrar_margem(valor: object, moeda: str | None = None, oferta: dict | None
         cogs = texto_cogs(oferta)
         if cogs:
             st.caption(cogs)
+        _mostrar_calculadora_br(oferta)
+
+
+def _parametros_fiscais_sessao():
+    from decimal import Decimal
+
+    from src.financial.financial_calculator import FinancialParameters, load_financial_parameters
+    from src.margem_br import ParametrosFiscaisBR
+
+    estado = getattr(st, "session_state", None)
+    if isinstance(estado, dict) and "parametros_fiscais_br" in estado:
+        return estado["parametros_fiscais_br"]
+
+    financeiros = FinancialParameters()
+    try:
+        with _com_conexao() as conn:
+            with conn.cursor() as cur:
+                financeiros = load_financial_parameters(cur)
+    except Exception:
+        financeiros = FinancialParameters()
+
+    base = ParametrosFiscaisBR.de_ambiente(financeiros)
+    if isinstance(estado, dict):
+        icms_pct = estado.get("calc_br_icms_pct")
+        meta_pct = estado.get("calc_br_meta_pct")
+        gw_pct = estado.get("calc_br_gateway_pct")
+        op_pct = estado.get("calc_br_imposto_op_pct")
+        if any(v is not None for v in (icms_pct, meta_pct, gw_pct, op_pct)):
+            base = ParametrosFiscaisBR(
+                icms_pct=Decimal(str(icms_pct)) / Decimal("100") if icms_pct is not None else base.icms_pct,
+                prc_desconto_fixo_usd=base.prc_desconto_fixo_usd,
+                taxa_meta_ads_pct=(
+                    Decimal(str(meta_pct)) / Decimal("100") if meta_pct is not None else base.taxa_meta_ads_pct
+                ),
+                gateway_pct=Decimal(str(gw_pct)) / Decimal("100") if gw_pct is not None else base.gateway_pct,
+                imposto_operacao_pct=(
+                    Decimal(str(op_pct)) / Decimal("100") if op_pct is not None else base.imposto_operacao_pct
+                ),
+                usd_to_brl=base.usd_to_brl,
+                frete_medio_brl=base.frete_medio_brl,
+            )
+        estado["parametros_fiscais_br"] = base
+    return base
+
+
+def _mostrar_calculadora_br(oferta: dict) -> None:
+    from decimal import Decimal, InvalidOperation
+
+    from src.margem_br import TOOLTIP_META_ADS_BR, simular_cenarios_br
+
+    venda_bruta = oferta.get("venda_brl")
+    cogs_bruto = oferta.get("cogs_brl")
+    if venda_bruta is None or cogs_bruto is None:
+        return
+    try:
+        venda = Decimal(str(venda_bruta))
+        cogs = Decimal(str(cogs_bruto))
+    except InvalidOperation:
+        return
+    if venda <= 0 or cogs <= 0:
+        return
+
+    cfg = _parametros_fiscais_sessao()
+    estado = getattr(st, "session_state", None)
+    cpa_alvo = Decimal(str(estado.get("calc_br_cpa_alvo_brl", 0))) if isinstance(estado, dict) else Decimal("0")
+    cenarios = simular_cenarios_br(venda_brl=venda, cogs_brl=cogs, cpa_alvo_brl=cpa_alvo, params=cfg)
+    pf = cenarios["pf_prc"]
+    cnpj = cenarios["cnpj_fora_prc"]
+
+    with st.expander("Simulação Fiscal BR (PF PRC vs. CNPJ)", expanded=False):
+        col_pf, col_cnpj = st.columns(2)
+        with col_pf:
+            st.markdown("**PF — Remessa Conforme**")
+            st.caption(
+                f"II+ICMS ({pf.tributacao_usd.carga_efetiva_pct}%): R$ {pf.impostos_importacao_brl} | "
+                f"Líquida: **R$ {pf.margem_liquida_brl}** ({pf.margem_liquida_pct}%)"
+            )
+        with col_cnpj:
+            st.markdown("**CNPJ / Fora PRC**")
+            st.caption(
+                f"II+ICMS ({cnpj.tributacao_usd.carga_efetiva_pct}%): R$ {cnpj.impostos_importacao_brl} | "
+                f"Líquida: **R$ {cnpj.margem_liquida_brl}** ({cnpj.margem_liquida_pct}%)"
+            )
+        st.caption(
+            f"Câmbio US$ 1 = R$ {cfg.usd_to_brl:.2f} | Gateway {cfg.gateway_pct * 100:.1f}% | "
+            f"Op. BR {cfg.imposto_operacao_pct * 100:.1f}% | CPA real Meta: R$ {pf.cpa_real_brl}",
+            help=TOOLTIP_META_ADS_BR,
+        )
 
 
 def texto_literal(valor: object) -> str:

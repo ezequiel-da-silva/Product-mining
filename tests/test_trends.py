@@ -146,3 +146,138 @@ def test_painel_nao_usa_o_selo_para_bloquear_a_shopify():
     assert resumo_trends({"trends_status": "trends_indisponivel"}) == "Trends indisponível"
     assert resumo_trends({"trends_status": "consultado", "trends_selo": "em_alta"}) == "Em Alta"
     assert "trends" not in render_shopify_export_controls.__code__.co_names
+
+
+def _instalar_pytrends_falso(monkeypatch, handler):
+    import sys
+    import types
+
+    class _TooManyRequestsError(Exception):
+        pass
+
+    class _ResponseError(Exception):
+        pass
+
+    class _TrendReq:
+        def __init__(self, **_kwargs):
+            self.termo = ""
+            self.gprop = ""
+
+        def build_payload(self, termos, **kwargs):
+            self.termo = termos[0]
+            self.gprop = kwargs.get("gprop", "")
+
+        def interest_over_time(self):
+            return handler(self.termo, self.gprop)
+
+    mod_req = types.ModuleType("pytrends.request")
+    mod_req.TrendReq = _TrendReq
+    mod_exc = types.ModuleType("pytrends.exceptions")
+    mod_exc.TooManyRequestsError = _TooManyRequestsError
+    mod_exc.ResponseError = _ResponseError
+    mod_pkg = types.ModuleType("pytrends")
+    mod_pkg.request = mod_req
+    mod_pkg.exceptions = mod_exc
+    monkeypatch.setitem(sys.modules, "pytrends", mod_pkg)
+    monkeypatch.setitem(sys.modules, "pytrends.request", mod_req)
+    monkeypatch.setitem(sys.modules, "pytrends.exceptions", mod_exc)
+    return _TooManyRequestsError
+
+
+def _quadro_valido(termo: str):
+    class _Coluna:
+        def __init__(self, pares):
+            self._pares = pares
+
+        def items(self):
+            return iter(self._pares)
+
+    class _Quadro:
+        empty = False
+        columns = [termo]
+
+        def __getitem__(self, _nome):
+            return _Coluna([(datetime(2026, 1, 1), 25), (datetime(2026, 2, 1), 40)])
+
+    return _Quadro()
+
+
+class _QuadroVazio:
+    empty = True
+    columns = []
+
+
+def test_froogle_vazio_faz_fallback_para_web_com_sucesso(monkeypatch, caplog):
+    import src.trends as trends
+
+    chamadas: list[str] = []
+    sleeps: list[int] = []
+
+    def handler(termo: str, gprop: str):
+        chamadas.append(gprop)
+        if gprop == "froogle":
+            return _QuadroVazio()
+        return _quadro_valido(termo)
+
+    _instalar_pytrends_falso(monkeypatch, handler)
+    cursor = _pool(monkeypatch, [{"id": 11, "termos_busca": ["suporte monitor"]}])
+    monkeypatch.setattr(trends.time, "sleep", lambda s: sleeps.append(s))
+
+    with caplog.at_level("INFO", logger="src.trends"):
+        res = consultar_trends()
+
+    assert res == {"consultadas": 1, "interrompido": None}
+    assert chamadas == ["froogle", ""]
+    assert sleeps == [trends.PAUSA_FALLBACK_SEGUNDOS]
+    assert any("origem=web" in msg for msg in caplog.messages)
+    gravacao = next(c for c in cursor.execute.call_args_list if "trends_status" in c.args[0])
+    assert gravacao.args[1]["status"] == "consultado"
+
+
+def test_froogle_e_web_vazios_gravam_trends_indisponivel(monkeypatch):
+    chamadas: list[str] = []
+
+    def handler(_termo: str, gprop: str):
+        chamadas.append(gprop)
+        return _QuadroVazio()
+
+    _instalar_pytrends_falso(monkeypatch, handler)
+    cursor = _pool(monkeypatch, [{"id": 12, "termos_busca": ["termo raro"]}])
+
+    res = consultar_trends()
+    assert res == {"consultadas": 1, "interrompido": None}
+    assert chamadas == ["froogle", ""]
+    gravacao = next(c for c in cursor.execute.call_args_list if "trends_status" in c.args[0])
+    assert gravacao.args[1]["status"] == "trends_indisponivel"
+
+
+def test_429_no_froogle_nao_tenta_web_e_nao_grava(monkeypatch):
+    chamadas: list[str] = []
+
+    def handler(_termo: str, gprop: str):
+        chamadas.append(gprop)
+        raise err_429("rate limit")
+
+    err_429 = _instalar_pytrends_falso(monkeypatch, handler)
+    cursor = _pool(monkeypatch, [{"id": 13, "termos_busca": ["suporte monitor"]}])
+
+    assert consultar_trends() == {"consultadas": 0, "interrompido": "429"}
+    assert chamadas == ["froogle"]
+    assert not any("trends_consultado_em = CURRENT_TIMESTAMP" in c.args[0] for c in cursor.execute.call_args_list)
+
+
+def test_429_no_fallback_web_nao_grava_trends_consultado_em(monkeypatch):
+    chamadas: list[str] = []
+
+    def handler(_termo: str, gprop: str):
+        chamadas.append(gprop)
+        if gprop == "froogle":
+            return _QuadroVazio()
+        raise err_429("rate limit web")
+
+    err_429 = _instalar_pytrends_falso(monkeypatch, handler)
+    cursor = _pool(monkeypatch, [{"id": 14, "termos_busca": ["suporte monitor"]}])
+
+    assert consultar_trends() == {"consultadas": 0, "interrompido": "429"}
+    assert chamadas == ["froogle", ""]
+    assert not any("trends_consultado_em = CURRENT_TIMESTAMP" in c.args[0] for c in cursor.execute.call_args_list)

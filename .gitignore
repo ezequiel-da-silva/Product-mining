@@ -30,3 +30,4 @@ redis_data/
 
 backup_*.jsonl
 backup_*.dump
+backups/

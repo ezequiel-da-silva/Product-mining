@@ -156,10 +156,10 @@ O `pgbouncer` (`edoburu/pgbouncer:1.22.0-p0`) roda endurecido com `read_only: tr
 `cap_drop: [ALL]`, `security_opt: [no-new-privileges:true]`, `tmpfs` em `/tmp` (onde ficam
 `/tmp/pgbouncer/userlist.txt`, `pgbouncer.ini` e o socket `.s.PGSQL.6432`) e `healthcheck`
 via `pg_isready` (sem senha em `argv`). Os cinco serviços dependentes (`worker-qualification`,
-`worker-trends`, `worker-ia`, `celery-beat` e `metricas`) só sobem após `condition: service_healthy`.
+`worker-trends`, `worker-ia`, `worker-lifecycle` e `metricas`) só sobem após `condition: service_healthy`.
 
 ```bash
-docker compose up -d --no-deps --force-recreate pgbouncer worker-qualification worker-trends worker-ia dashboard-ui celery-beat metricas
+docker compose up -d --no-deps --force-recreate pgbouncer worker-qualification worker-trends worker-ia dashboard-ui celery-beat worker-lifecycle metricas
 ```
 
 ### Juiz de 2%
@@ -174,11 +174,11 @@ ainda sem parecer e não reagenda a tarefa, para o erro de cota não ocupar a fi
 ### Papel `lifecycle_writer` em um volume já existente
 
 A partir da migração `009`, o `pipeline_writer` perde `DELETE` em `ofertas`; só o
-`lifecycle_writer` (usado pelo `celery-beat`) pode apagar linhas. Em um volume criado antes
+`lifecycle_writer` (usado pelo `worker-lifecycle`) pode apagar linhas. Em um volume criado antes
 dessa mudança, use a ordem de "Atualizar um volume já existente": recriar o `postgres` só
 monta o `zz-lifecycle-role.sh` (ele não roda sozinho), a execução manual cria o papel, o
 `apply-migrations.sh` aplica a `009` e o `docker compose up -d --build` recria o
-`celery-beat` já com `lifecycle_writer`. Se a atualização atravessar as 03:00, a expiração
+`worker-lifecycle` já com `lifecycle_writer`. Se a atualização atravessar as 03:00, a expiração
 daquela noite pode falhar sem apagar nada e roda de novo na noite seguinte.
 
 `GEMINI_API_KEY` e as chaves do R2 podem ficar no `.env`. Para limitar o acesso por serviço,
@@ -191,7 +191,7 @@ copie os valores antes de recriar os serviços, sem `down -v`:
 mkdir -p secrets/gemini secrets/r2
 printf '%s' "$GEMINI_API_KEY" > secrets/gemini/GEMINI_API_KEY
 printf '%s' "$CLOUDFLARE_R2_SECRET_KEY" > secrets/r2/CLOUDFLARE_R2_SECRET_KEY
-docker compose up -d --no-deps --force-recreate worker-qualification worker-ia celery-beat dashboard-ui
+docker compose up -d --no-deps --force-recreate worker-qualification worker-ia worker-lifecycle dashboard-ui
 ```
 
 A referência persistida é a chave `videos/<id>.mp4`. A URL de playback nasce no diálogo
@@ -202,9 +202,12 @@ assinada na leitura. O par `CLOUDFLARE_R2_ACCESS_KEY_PROXIMO` /
 vigente. `infra/r2-deny-listbucket-anonimo.json` é só referência e não é aplicado na Cloudflare.
 
 O painel e o Flower continuam em `127.0.0.1:8501` e `127.0.0.1:5555`. No Compose, o
-`dashboard-ui` roda isolado na rede dedicada `painel` (com `postgres`, sem compartilhar a
-rede `borda` com os workers de raspagem), usando conexões curtas por operação em
-`autocommit=False` e triagem atômica. `infra/Caddyfile`
+`postgres` fica restrito a redes internas (`dados` e `db_painel`, sem saída externa), enquanto
+o `dashboard-ui` fala com o banco pela rede interna `db_painel` e mantém a rede `painel` para
+chamar `gemini-embedding-2` (busca semântica) sem compartilhar a rede `borda` com os workers
+de raspagem. O painel usa conexões curtas por operação em `autocommit=False`, triagem atômica
+e traz a simulação fiscal BR compacta (`src/margem_br.py`, comparando PF Remessa Conforme vs.
+CNPJ/Fora PRC e repasse Meta Ads BR pós-pago). `infra/Caddyfile`
 é uma camada opcional na frente desses binds, com os cabeçalhos de segurança. Ele não
 sobe no `docker compose up`. O dashboard assina o vídeo com a secret key que o compose
 já injeta em `dashboard-ui`; o volume `/run/secrets` desse serviço continua sendo o do Gemini.
@@ -271,7 +274,7 @@ Em um volume que já existe, a migração `019_cogs_fornecedor_e_provas` cria es
 O serviço `worker-trends` (`src/trends.py`) consome a fila dedicada `trends_queue` (`--concurrency=1`, sem credenciais de Gemini, R2 ou Shopify) e não bloqueia o avanço da oferta. O Beat agenda `tasks.qualification.consultar_trends` a cada 15 minutos (`crontab(minute="*/15")`).
 
 - **Lote e cadência:** consulta até `2` ofertas canônicas por rodada (`LOTE = 2`), já concluídas, com `score > 40`, `venda_brl` e `fornecedor_consultado_em` preenchidos, `termos_busca` válido e `trends_consultado_em` nulo, aguardando `30 s` (`PAUSA_SEGUNDOS = 30`) entre consultas.
-- **Série e selo:** consulta o primeiro termo via `pytrends` no Google Shopping Brasil (`geo="BR"`, `timeframe="today 12-m"`, `gprop="froogle"`, `retries=0`) e classifica `trends_selo` em `em_alta`, `estavel` ou `sazonal` (`em_alta` prevalece sobre `sazonal`).
+- **Série e selo:** consulta o primeiro termo via `pytrends` no Google Shopping Brasil (`geo="BR"`, `timeframe="today 12-m"`, `gprop="froogle"`, `retries=0`); se `froogle` retornar série vazia (não em `429`), aguarda pausa curta e faz fallback único para busca Web Brasil (`gprop=""`), classificando `trends_selo` em `em_alta`, `estavel` ou `sazonal` (`em_alta` prevalece sobre `sazonal`).
 - **Tratamento de falhas:** HTTP `429` (`TooManyRequestsError`) interrompe o lote imediatamente **sem** gravar `trends_consultado_em`, deixando a oferta para o próximo agendamento; timeout, erro de rede ou série vazia gravam `trends_status = 'trends_indisponivel'` e seguem sem travar a fila.
 
 ## Avaliação de risco CDC/Meta (`030_risco_cdc_meta.sql`)
@@ -292,7 +295,7 @@ SHOPIFY_API_SECRET_KEY=shpss_...
 LOJA_DESTINO=shopify
 ```
 
-O token Admin é obtido por OAuth `client_credentials` e renovado sozinho, dez minutos antes de expirar. Se `SHOPIFY_ADMIN_TOKEN` (`shpat_`) estiver definido, ele tem prioridade. `LOJA_SHOPIFY_DOMINIO` segue valendo como alternativa a `SHOPIFY_STORE_DOMAIN`, sempre validado para `https://*.myshopify.com` (sem userinfo, porta explícita ou redirects). As descrições passam por escape HTML e o fluxo GraphQL persiste `shopify_product_id` logo após `productCreate` para retomar variantes/metafields em caso de retry sem duplicar o rascunho. Só o `celery-beat` recebe essas variáveis. Depois de mudar o `.env`, reconstrua só ele: `docker compose up -d --no-deps --build celery-beat`.
+O token Admin é obtido por OAuth `client_credentials` e renovado sozinho, dez minutos antes de expirar. Se `SHOPIFY_ADMIN_TOKEN` (`shpat_`) estiver definido, ele tem prioridade. `LOJA_SHOPIFY_DOMINIO` segue valendo como alternativa a `SHOPIFY_STORE_DOMAIN`, sempre validado para `https://*.myshopify.com` (sem userinfo, porta explícita ou redirects). As descrições passam por escape HTML e o fluxo GraphQL persiste `shopify_product_id` logo após `productCreate` para retomar variantes/metafields em caso de retry sem duplicar o rascunho. Só o `worker-lifecycle` recebe essas variáveis (`celery-beat` roda apenas o scheduler na rede `dados`). Depois de mudar o `.env`, reconstrua só ele: `docker compose up -d --no-deps --build worker-lifecycle`.
 
 ## Reavaliar as pendentes
 
@@ -307,15 +310,13 @@ A análise exige cota do Gemini. Na camada gratuita o limite é de 20 chamadas p
 
 ## Expiração de ofertas fracas
 
-Todos os dias, às 03:00, o contêiner `celery-beat` remove ofertas com score abaixo de 40
+Todos os dias, às 03:00, o `celery-beat` (scheduler puro em `dados`, com tarefas secundárias de IA controladas por `ATIVAR_TAREFAS_IA_SECUNDARIAS=false`) enfileira a tarefa e o `worker-lifecycle` (`--concurrency=2`) remove ofertas com score abaixo de 40
 cuja última captura tem mais de 30 dias, em lotes curtos (`TAMANHO_LOTE_EXPIRACAO = 50`).
 Dentro de uma transação curta no Postgres, a linha é relida sob lock (`FOR UPDATE SKIP LOCKED`),
 as chaves exclusivas de mídia (não referenciadas por outra oferta) são coletadas e o `DELETE`
 SQL recebe `commit()`. A exclusão no R2 acontece somente fora da transação (após o `commit()`),
 com tratamento de erro isolado por chave: uma falha no R2 registra `warning` e continua removendo
-as demais chaves sem desfazer o banco. Essa exclusão de mídia é irreversível. Se o volume de
-limpeza ou de exportação Shopify crescer, recomenda-se separar o scheduler `celery beat` do
-worker da `lifecycle_queue` (hoje compartilhados com `--concurrency=1`).
+as demais chaves sem desfazer o banco. Essa exclusão de mídia é irreversível.
 
 
 
@@ -377,6 +378,12 @@ docker compose exec redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli info 
 docker compose exec postgres psql -U spy_admin -d mineracao_fb -c "\d ofertas"
 ```
 
+
+* **Painel rápido de saúde e backup com teste de restore (Windows PowerShell 5.1):**
+```powershell
+.\infra\saude.ps1
+.\infra\backup-db.ps1 -TestarRestore
+```
 
 * **Backup Manual do Banco fora do volume (seguro para binário em Linux e PowerShell 5.1):**
 ```bash

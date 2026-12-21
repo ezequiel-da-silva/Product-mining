@@ -256,3 +256,89 @@ def test_avaliar_destino_nao_conta_404_ou_dns_morto_como_bloqueio_egress(monkeyp
         leitura = landing.avaliar_destino("https://loja.example/bloqueada")
         assert leitura.origem == "bloqueado"
         assert resultados[-1] is True
+
+
+def test_pagina_grande_com_recaptcha_e_preco_json_ld_extrai_preco_sem_bloquear(monkeypatch):
+    import src.landing as landing
+
+    resultados: list[bool] = []
+    monkeypatch.setattr("src.egress_pausa.pausa_ativa", lambda: False)
+    monkeypatch.setattr("src.egress_pausa.registrar_resultado", lambda bloqueou: resultados.append(bloqueou))
+    monkeypatch.setattr(landing, "resolver_publico", lambda _host: ["1.1.1.1"])
+
+    html_grande = (
+        '<html><head><script type="application/ld+json">'
+        '{"@type":"Product","offers":{"price":"149.90","priceCurrency":"BRL"}}'
+        '</script></head><body><form class="g-recaptcha" data-hcaptcha="true"></form>'
+        + ("<div>conteudo real da loja shopify</div>" * 2000)
+        + "</body></html>"
+    )
+    assert len(html_grande.encode("utf-8")) > 60_000
+
+    resp = MagicMock()
+    resp.is_redirect = False
+    resp.status_code = 200
+    resp.headers = {}
+    resp.iter_content.return_value = [html_grande.encode("utf-8")]
+    monkeypatch.setattr(landing, "_abrir_pagina", lambda *_args: resp)
+
+    leitura = landing.avaliar_destino("https://loja.example/products/kit-skincare")
+    assert leitura.origem == "json_ld"
+    assert leitura.preco is not None
+    assert leitura.preco.valor == Decimal("149.90")
+    assert leitura.preco.moeda == "BRL"
+    assert resultados == [False]
+
+
+def test_pagina_grande_com_recaptcha_sem_preco_retorna_ausente_sem_bloquear(monkeypatch):
+    import src.landing as landing
+
+    resultados: list[bool] = []
+    monkeypatch.setattr("src.egress_pausa.pausa_ativa", lambda: False)
+    monkeypatch.setattr("src.egress_pausa.registrar_resultado", lambda bloqueou: resultados.append(bloqueou))
+    monkeypatch.setattr(landing, "resolver_publico", lambda _host: ["1.1.1.1"])
+
+    html_colecao = (
+        '<html><body><div class="g-recaptcha"></div>'
+        + ("<p>catalogo de colecao sem preco unico</p>" * 2000)
+        + "</body></html>"
+    )
+    assert len(html_colecao.encode("utf-8")) > 60_000
+
+    resp = MagicMock()
+    resp.is_redirect = False
+    resp.status_code = 200
+    resp.headers = {}
+    resp.iter_content.return_value = [html_colecao.encode("utf-8")]
+    monkeypatch.setattr(landing, "_abrir_pagina", lambda *_args: resp)
+
+    leitura = landing.avaliar_destino("https://loja.example/collections/mais-vendidos")
+    assert leitura.origem == "ausente"
+    assert leitura.preco is None
+    assert resultados == [False]
+
+
+def test_interstitial_curto_cloudflare_ou_captcha_continua_bloqueado(monkeypatch):
+    import src.landing as landing
+
+    resultados: list[bool] = []
+    monkeypatch.setattr("src.egress_pausa.pausa_ativa", lambda: False)
+    monkeypatch.setattr("src.egress_pausa.registrar_resultado", lambda bloqueou: resultados.append(bloqueou))
+    monkeypatch.setattr(landing, "resolver_publico", lambda _host: ["1.1.1.1"])
+
+    for miolo in (
+        "<title>Just a moment...</title><div class='cf-turnstile'></div>",
+        "<div class='hcaptcha'>verificacao de seguranca</div>",
+    ):
+        html_curto = "<html><body>" + miolo + (" " * 1200) + "</body></html>"
+        assert 800 < len(html_curto.encode("utf-8")) < 10_000
+        resp = MagicMock()
+        resp.is_redirect = False
+        resp.status_code = 200
+        resp.headers = {}
+        resp.iter_content.return_value = [html_curto.encode("utf-8")]
+        monkeypatch.setattr(landing, "_abrir_pagina", lambda *_args, r=resp: r)
+
+        leitura = landing.avaliar_destino("https://loja.example/products/bloqueado")
+        assert leitura.origem == "bloqueado"
+        assert resultados[-1] is True

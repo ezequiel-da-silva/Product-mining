@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 pool_db: ConnectionPool | None = None
 LOTE = 2
 PAUSA_SEGUNDOS = 30
+PAUSA_FALLBACK_SEGUNDOS = 3
 
 
 class TrendsLimite(Exception):
@@ -152,20 +153,34 @@ def classificar_serie(pontos: list[tuple[datetime, float]]) -> dict:
     }
 
 
-def consultar_interesse(termo: str) -> list[tuple[datetime, float]]:
-    """Uma palavra, Shopping (froogle), 12 meses, Brasil. Sem proxy."""
+def _consultar_gprop(cliente, termo: str, gprop: str) -> list[tuple[datetime, float]]:
     from pytrends.exceptions import ResponseError, TooManyRequestsError
-    from pytrends.request import TrendReq
 
-    cliente = TrendReq(hl="pt-BR", tz=180, timeout=(10, 25), retries=0)
     try:
-        cliente.build_payload([termo], cat=0, timeframe="today 12-m", geo="BR", gprop="froogle")
+        cliente.build_payload([termo], cat=0, timeframe="today 12-m", geo="BR", gprop=gprop)
         quadro = cliente.interest_over_time()
     except TooManyRequestsError as erro:
         raise TrendsLimite from erro
     except (ResponseError, requests.Timeout, requests.ConnectionError, OSError) as erro:
         raise TrendsIndisponivel from erro
     return serie_de_quadro(quadro, termo)
+
+
+def consultar_interesse(termo: str) -> list[tuple[datetime, float]]:
+    """Consulta Shopping BR (froogle) e, em série vazia, faz fallback único para Web BR."""
+    from pytrends.request import TrendReq
+
+    cliente = TrendReq(hl="pt-BR", tz=180, timeout=(10, 25), retries=0)
+    pontos = _consultar_gprop(cliente, termo, "froogle")
+    if pontos:
+        logger.info("Trends termo=%r origem=froogle pontos=%s", termo, len(pontos))
+        return pontos
+    logger.info("Trends termo=%r sem série em froogle; tentando fallback web.", termo)
+    time.sleep(PAUSA_FALLBACK_SEGUNDOS)
+    pontos_web = _consultar_gprop(cliente, termo, "")
+    if pontos_web:
+        logger.info("Trends termo=%r origem=web pontos=%s", termo, len(pontos_web))
+    return pontos_web
 
 
 def primeiro_termo(bruto: object) -> str | None:

@@ -64,6 +64,20 @@ def _soma(nomes: list[str], linhas_sql: list, coluna: str) -> int:
     return sum(int(linha[indice] or 0) for linha in linhas_sql)
 
 
+def _falha_ia_definitiva(linhas: list[str]) -> None:
+    url = os.environ.get("POSTGRES_APP_URL", "").strip()
+    if not url:
+        return
+    import psycopg
+
+    with psycopg.connect(url, connect_timeout=2, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM falha_ia_definitiva WHERE estado = 'pendente'")
+            row = cur.fetchone()
+            total = int(row[0] or 0) if row else 0
+            linhas.append(f"falha_ia_definitiva_pendentes {total}")
+
+
 def coletar() -> str:
     linhas: list[str] = []
     try:
@@ -74,6 +88,10 @@ def coletar() -> str:
         _pgbouncer(linhas)
     except Exception:
         logger.info("PgBouncer indisponível para as métricas.")
+    try:
+        _falha_ia_definitiva(linhas)
+    except Exception:
+        logger.info("Postgres indisponível para falha_ia_definitiva.")
     return "\n".join(linhas) + "\n"
 
 
