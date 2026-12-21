@@ -426,7 +426,7 @@ def persistir_resultado_ia(
                         WHEN status_qualificacao != 'concluido' THEN LEAST(score + %(bonus)s, %(teto)s)
                         ELSE score
                     END,
-                    dados_comerciais_ausentes = (%(preco)s IS NULL),
+                    dados_comerciais_ausentes = %(ausentes)s,
                     status_qualificacao = 'concluido',
                     processamento_iniciado_em = NULL,
                     processamento_token = NULL
@@ -441,6 +441,7 @@ def persistir_resultado_ia(
                     "gatilho": dados["gatilho_mental"],
                     "tipo_angulo": dados.get("tipo_angulo"),
                     "preco": preco,
+                    "ausentes": preco is None,
                     "moeda": moeda,
                     "margem": dados.get("margem_estimada_pct"),
                     "termos": json.dumps(dados.get("termos_busca") or []),

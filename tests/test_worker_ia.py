@@ -1045,3 +1045,47 @@ def test_gerar_angulos_em_teste_interrompe_lote_no_429(monkeypatch):
 
     assert resultado == {"status": "cota", "gerados": 1, "candidatas": 3}
     assert chamadas == [1, 2]
+
+
+def test_persistir_resultado_ia_usa_booleano_explicito_para_dados_comerciais_ausentes(monkeypatch):
+    import src.worker_ia as worker
+
+    monkeypatch.setattr(worker, "aplicar_preco_lido", MagicMock())
+
+    # Caso 1: preco=None -> ausentes=True, sem %(preco)s IS NULL
+    cursor_sem_preco = MagicMock()
+    cursor_sem_preco.rowcount = 1
+    cursor_sem_preco.fetchone.return_value = {"url_destino": "https://loja.example/p"}
+    cursor_sem_preco.fetchall.return_value = []
+    _pool(monkeypatch, cursor_sem_preco)
+
+    dados_sem_preco = _dados_analise()
+    dados_sem_preco["preco_oferta_estimado"] = None
+    dados_sem_preco["preco_moeda"] = None
+
+    assert worker.persistir_resultado_ia(10, dados_sem_preco, [0.1] * 768, "tok-1") is True
+    sql_sem_preco, params_sem_preco = next(
+        call.args for call in cursor_sem_preco.execute.call_args_list if "UPDATE ofertas" in call.args[0]
+    )
+    assert "%(preco)s IS NULL" not in sql_sem_preco
+    assert "dados_comerciais_ausentes = %(ausentes)s" in sql_sem_preco
+    assert params_sem_preco["preco"] is None
+    assert params_sem_preco["ausentes"] is True
+
+    # Caso 2: preco preenchido -> ausentes=False
+    cursor_com_preco = MagicMock()
+    cursor_com_preco.rowcount = 1
+    cursor_com_preco.fetchone.return_value = {"url_destino": "https://loja.example/p"}
+    cursor_com_preco.fetchall.return_value = []
+    _pool(monkeypatch, cursor_com_preco)
+
+    dados_com_preco = _dados_analise()
+    dados_com_preco["preco_oferta_estimado"] = 49.90
+    dados_com_preco["preco_moeda"] = "BRL"
+
+    assert worker.persistir_resultado_ia(11, dados_com_preco, [0.1] * 768, "tok-2") is True
+    _sql_com_preco, params_com_preco = next(
+        call.args for call in cursor_com_preco.execute.call_args_list if "UPDATE ofertas" in call.args[0]
+    )
+    assert params_com_preco["preco"] == 49.90
+    assert params_com_preco["ausentes"] is False
