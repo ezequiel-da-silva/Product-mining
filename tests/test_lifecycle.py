@@ -257,3 +257,72 @@ def test_codigos_de_objeto_ausente(codigo):
     )
 
     assert _apagar_objeto(cliente, "videos/ad-8.mp4") is True
+
+
+def test_reconciliar_orfaos_r2_paginacao_grace_dry_run_aplicar_e_travas(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    import src.lifecycle as lifecycle
+
+    agora = datetime.now(timezone.utc)
+    antigo = agora - timedelta(hours=48)
+    recente = agora - timedelta(hours=2)
+
+    class _Paginador:
+        def paginate(self, Bucket, Prefix):  # noqa: N803
+            _ = Bucket
+            if Prefix == "videos/":
+                return [
+                    {"Contents": [{"Key": "videos/ativo1.mp4", "LastModified": antigo}]},
+                    {
+                        "Contents": [
+                            {"Key": "videos/ativo2.mp4", "LastModified": antigo},
+                            {"Key": "videos/ativo3.mp4", "LastModified": antigo},
+                            {"Key": "videos/ativo4.mp4", "LastModified": antigo},
+                            {"Key": "videos/orfao.mp4", "LastModified": antigo},
+                            {"Key": "videos/upload_agora.mp4", "LastModified": recente},
+                        ]
+                    },
+                ]
+            return [{"Contents": [{"Key": "reviews/1/" + ("a" * 32) + ".webp", "LastModified": antigo}]}]
+
+    cliente = MagicMock()
+    cliente.get_paginator.return_value = _Paginador()
+    monkeypatch.setattr(lifecycle, "_criar_cliente_r2", lambda: cliente)
+    monkeypatch.setattr(lifecycle, "ler_segredo", lambda nome: "bucket-teste" if "BUCKET" in nome else "x")
+
+    # 1) Trava de segurança: 0 referências no banco aborta sem apagar
+    monkeypatch.setattr(lifecycle, "_chaves_referenciadas_no_banco", lambda: set())
+    abort_zero = lifecycle.reconciliar_orfaos_r2(aplicar=True, grace_horas=24)
+    assert abort_zero["abortado"] == "banco_sem_referencias"
+    cliente.delete_object.assert_not_called()
+
+    # 2) Dry-run: lista órfão fora do grace, preserva recente e não apaga
+    refs = {
+        "videos/ativo1.mp4",
+        "videos/ativo2.mp4",
+        "videos/ativo3.mp4",
+        "videos/ativo4.mp4",
+        "reviews/1/" + ("a" * 32) + ".webp",
+    }
+    monkeypatch.setattr(lifecycle, "_chaves_referenciadas_no_banco", lambda: set(refs))
+    dry = lifecycle.reconciliar_orfaos_r2(aplicar=False, grace_horas=24, max_delecao_pct=20.0)
+    assert dry["modo"] == "dry_run"
+    assert dry["abortado"] is None
+    assert dry["objetos_listados"] == 7
+    assert dry["preservados_grace"] == 1
+    assert dry["orfaos_encontrados"] == 1
+    assert dry["apagados"] == 0
+    cliente.delete_object.assert_not_called()
+
+    # 3) Trava percentual: 1/6 = 16.67% > 10% aborta sem apagar
+    abort_pct = lifecycle.reconciliar_orfaos_r2(aplicar=True, grace_horas=24, max_delecao_pct=10.0)
+    assert abort_pct["abortado"] == "excedeu_limite_pct"
+    cliente.delete_object.assert_not_called()
+
+    # 4) Aplicar com limite 20%: apaga somente o órfão fora do grace
+    aplicado = lifecycle.reconciliar_orfaos_r2(aplicar=True, grace_horas=24, max_delecao_pct=20.0)
+    assert aplicado["modo"] == "aplicar"
+    assert aplicado["abortado"] is None
+    assert aplicado["apagados"] == 1
+    cliente.delete_object.assert_called_once_with(Bucket="bucket-teste", Key="videos/orfao.mp4")

@@ -606,6 +606,7 @@ def _persistir_oferta(
                 )
                 ON CONFLICT (url_destino) DO UPDATE
                 SET vezes_avistado = ofertas.vezes_avistado + 1,
+                    vezes_visto = COALESCE(ofertas.vezes_visto, 1) + 1,
                     data_ultima_captura = CURRENT_TIMESTAMP,
                     page_id = COALESCE(EXCLUDED.page_id, ofertas.page_id),
                     copy_texto = COALESCE(NULLIF(EXCLUDED.copy_texto, ''), ofertas.copy_texto),

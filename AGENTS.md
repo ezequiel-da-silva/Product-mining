@@ -1,49 +1,20 @@
 # Agente de código
 
-Roteador. Não substitui `docs/` nem o README. Abra o doc citado só quando a tarefa precisar do detalhe.
+Roteador e invariantes invioláveis do repositório. Abra `docs/` ou o `README.md` só quando precisar do detalhe.
 
-## Invariantes
+## Invariantes invioláveis
 
-- Volume Postgres existente: nunca `docker compose down -v`. Schema antes das imagens novas. Ordem no README, "Atualizar um volume já existente".
-- `AnaliseAnuncioSchema` ou `GeracaoAnguloSchema` mudam junto com `prompts/` e `docs/SKILLS_IA.md`.
-- COGS, fornecedor e depoimento não entram no prompt do Gemini. Vêm da busca pública.
-- Produto na Shopify nasce DRAFT. Credencial Shopify só no `celery-beat`. Sem segredo de webhook, DatoCMS ou URL do site.
-- Sem cliente AdsPower ou Dolphin, sem add-to-cart sintético, sem pedido simulado.
-- Extração, ângulo e variações usam `thinking_budget` 0. Não há context cache do Gemini. O cache que existe é embedding por hash de texto.
-- Requisições HTTP(S) de landing, autenticação de fornecedor e download de vídeo passam por `core/http_seguro.py` (DNS único + IP pinning preservando SNI/TLS `verify=True`/Host). Qualificação, leitura de preço e vídeo exigem `https://` sem downgrade.
-- `dashboard-ui` fica isolado na rede `painel` (fora de `borda`) e usa conexões curtas em `autocommit=False` com triagem atômica. `src/lifecycle.py` apaga objetos no R2 somente após `conn.commit()` no Postgres.
-- Cada serviço só recebe o segredo que usa. Arquivo não vazio em `secrets/gemini/` ou `secrets/r2/` substitui a variável daquele serviço.
-- Commits: Conventional Commits (`feat`, `fix`, `docs`, `refactor`, `chore`).
+1. **HTTP seguro**: toda chamada HTTP externa passa por `core/http_seguro.py` (HTTPS estrito, DNS único, IP pinning, `verify=True`, sem SSRF).
+2. **Sem `ai_dead_letter` no Redis**: nunca recriar a fila órfã `ai_dead_letter`. A fonte única de falhas definitivas de IA é a tabela `falha_ia_definitiva` no Postgres.
+3. **Painel somente leitura**: `dashboard-ui` conecta apenas com `streamlit_readonly`, nunca recebe `SELECT` em tabelas de segredo/OAuth (`ml_oauth_estado`), e mantém `painel` (saída externa para `gemini-embedding-2`) + `db_painel` (`internal: true`).
+4. **Postgres isolado**: `postgres` fica exclusivamente em redes internas (`dados` e `db_painel`), sem saída externa. Nunca `docker compose down -v` em volume existente; schema antes das imagens novas.
+5. **Beat separado do lifecycle**: `celery-beat` roda apenas o scheduler na rede `dados` (sem segredos DB/R2/Shopify). `worker-lifecycle` consome `lifecycle_queue` (`lifecycle_writer`, R2 e credenciais Shopify DRAFT).
+6. **Migrações com GRANT explícito**: toda migração SQL em `infra/migrations/` traz `GRANT` mínimo por papel (`pipeline_writer`, `lifecycle_writer`, `streamlit_readonly`) e nunca concede escrita em `ofertas` para `streamlit_readonly`.
+7. **Cota e contrato Gemini**: nunca trocar `MODELO_ANALISE` nem religar `ATIVAR_TAREFAS_IA_SECUNDARIAS` sem validar custo/avaliação. Extração, ângulo e variações usam `thinking_budget` 0, sem context cache, e sem COGS/fornecedor/depoimento no prompt. `AnaliseAnuncioSchema`/`GeracaoAnguloSchema` mudam junto com `prompts/` e `docs/SKILLS_IA.md`.
+8. **Backups fora do git**: nunca commitar `backup_*.jsonl`, `backup_*.dump` ou arquivos em `backups/`. Sem AdsPower/Dolphin, sem add-to-cart sintético. Commits: Conventional Commits.
 
-## Skills
+## Skills e docs
 
-Abra a skill do domínio antes de editar:
-
-- Producer, CDP, sessão da Biblioteca: `.cursor/skills/mining-producer/SKILL.md`
-- Qualificação, funil, margem, fornecedor: `.cursor/skills/qualification-funnel/SKILL.md`
-- Rascunho Shopify: `.cursor/skills/shopify-export/SKILL.md`
-- Gemini, prompts, juiz, dead letter: `.cursor/skills/gemini-workers/SKILL.md`
-- Compose, migração, PgBouncer, WSL: `.cursor/skills/docker-wsl-ops/SKILL.md`
-
-## Docs
-
-- Fluxo, filas, margem, estado: `docs/SDD.md`
-- O que a main não faz: `docs/FRONTEIRAS.md`
-- Contrato Gemini: `docs/SKILLS_IA.md`
-- QA manual da extração e do ângulo (não é agente de código): `docs/AGENT_EVALUATION.md`
-- Dashboard Streamlit: `docs/ACCESSIBILITY.md`
-- Setup, volume, juiz, Shopify, `minerar.ps1`: `README.md`
-
-`prompts/` é contrato do Gemini (`system_persona.yaml`, `extracao_vsl.jinja`, `angulo_ab.jinja`). Não é skill de código.
-
-## Sem skill própria
-
-- Dashboard: `src/dashboard.py`, `docs/ACCESSIBILITY.md`
-- HTTP seguro e IP pinning: `core/http_seguro.py`, `docs/SDD.md`
-- Expiração noturna e R2 pós-commit: `src/lifecycle.py`, `docs/SDD.md`
-- Egress e métricas: `src/egress_pausa.py`, `src/metricas.py`, `docs/FRONTEIRAS.md` §5
-- Agrupamento e sourcing: `src/agrupamento.py`, `src/sourcing.py`, `src/fornecedor.py`
-
-## Skill nova
-
-Use a skill `create-skill` já instalada no Cursor. Antes de uma skill genérica de ecossistema, `npx skills find`. Corpo curto; o detalhe fica no doc que já existe. Não copie `find-skills` nem `create-skill` para este repositório. Skill de projeto fica em `.cursor/skills/<nome>/SKILL.md`. Não grave skill em `~/.cursor/skills-cursor/`.
+- Skills de domínio (`.cursor/skills/<nome>/SKILL.md`): `mining-producer`, `qualification-funnel`, `shopify-export`, `gemini-workers`, `docker-wsl-ops`.
+- Docs: `docs/SDD.md`, `docs/FRONTEIRAS.md`, `docs/SKILLS_IA.md`, `docs/RUNBOOK.md`, `docs/AGENT_EVALUATION.md`, `docs/ACCESSIBILITY.md`, `README.md`.
+- `prompts/` é contrato do Gemini (`system_persona.yaml`, `extracao_vsl.jinja`, `angulo_ab.jinja`), não skill de código.

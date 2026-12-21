@@ -28,26 +28,47 @@ function Invoke-ComposeSh {
 }
 
 Write-Host "=== 1. Servicos Docker Compose ===" -ForegroundColor Cyan
-$psRaw = & docker compose ps --format "{{.Service}}|{{.State}}|{{.Health}}" 2>&1
+$esperados = @(& docker compose config --services 2>&1 | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "Falha ao executar docker compose ps:" -ForegroundColor Red
+    Write-Host "Falha ao listar servicos via docker compose config --services:" -ForegroundColor Red
+    $esperados | ForEach-Object { Write-Host $_ }
+    exit 1
+}
+
+$psRaw = & docker compose ps -a --format "{{.Service}}|{{.State}}|{{.Health}}" 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Falha ao executar docker compose ps -a:" -ForegroundColor Red
     $psRaw | ForEach-Object { Write-Host $_ }
     exit 1
 }
 
-$foraDoNormal = @()
+$mapaPs = @{}
 foreach ($linha in $psRaw) {
     if ([string]::IsNullOrWhiteSpace($linha)) { continue }
     $partes = $linha -split "\|"
-    $svc = $partes[0]
-    $state = if ($partes.Length -gt 1) { $partes[1] } else { "" }
-    $health = if ($partes.Length -gt 2) { $partes[2] } else { "" }
+    $svc = $partes[0].Trim()
+    $state = if ($partes.Length -gt 1) { $partes[1].Trim() } else { "" }
+    $health = if ($partes.Length -gt 2) { $partes[2].Trim() } else { "" }
+    $mapaPs[$svc] = @{ State = $state; Health = $health }
+}
+
+$foraDoNormal = @()
+foreach ($svc in $esperados) {
+    if (-not $mapaPs.ContainsKey($svc)) {
+        Write-Host ("  [FALHA]  {0}: ausente" -f $svc) -ForegroundColor Red
+        $foraDoNormal += $svc
+        continue
+    }
+    $state = $mapaPs[$svc].State
+    $health = $mapaPs[$svc].Health
+    $infoHealth = if ($health) { " ($health)" } else { "" }
     $ok = ($state -eq "running") -and ([string]::IsNullOrEmpty($health) -or $health -eq "healthy")
     if ($ok) {
-        $infoHealth = if ($health) { " ($health)" } else { "" }
-        Write-Host ("  [OK]    {0}: {1}{2}" -f $svc, $state, $infoHealth) -ForegroundColor Green
+        Write-Host ("  [OK]     {0}: {1}{2}" -f $svc, $state, $infoHealth) -ForegroundColor Green
+    } elseif ($state -in @("exited", "dead")) {
+        Write-Host ("  [FALHA]  {0}: {1}{2}" -f $svc, $state, $infoHealth) -ForegroundColor Red
+        $foraDoNormal += $svc
     } else {
-        $infoHealth = if ($health) { " ($health)" } else { "" }
         Write-Host ("  [ALERTA] {0}: {1}{2}" -f $svc, $state, $infoHealth) -ForegroundColor Yellow
         $foraDoNormal += $svc
     }

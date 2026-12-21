@@ -47,6 +47,10 @@ def _beat_schedule() -> dict:
             "task": "tasks.lifecycle.manter_particoes_oferta_vetor",
             "schedule": crontab(hour=2, minute=30),
         },
+        "reconciliar-orfaos-r2": {
+            "task": "tasks.lifecycle.reconciliar_orfaos_r2",
+            "schedule": crontab(hour=4, minute=0, day_of_week="sun"),
+        },
         "revisar-fornecedores": {
             "task": "tasks.qualification.revisar_fornecedores",
             "schedule": crontab(hour=8, minute=30),
@@ -72,6 +76,11 @@ def _beat_schedule() -> dict:
         agenda["gerar-variacoes-copy"] = {
             "task": "src.worker_ia.gerar_variacoes_copy",
             "schedule": crontab(minute="*/15"),
+        }
+    if _flag_ativa("ATIVAR_MERCADO_LIVRE", padrao=False):
+        agenda["coletar-mercado-livre"] = {
+            "task": "tasks.qualification.coletar_mercado_livre",
+            "schedule": crontab(hour=6, minute=30),
         }
     return agenda
 
@@ -100,10 +109,12 @@ app.conf.update(
         "tasks.lifecycle.coletar_paridade_cambio": {"queue": "lifecycle_queue"},
         "tasks.lifecycle.enviar_integracao_evento": {"queue": "lifecycle_queue"},
         "tasks.lifecycle.manter_particoes_oferta_vetor": {"queue": "lifecycle_queue"},
+        "tasks.lifecycle.reconciliar_orfaos_r2": {"queue": "lifecycle_queue"},
         "tasks.qualification.revisar_fornecedores": {"queue": "qualification_queue"},
         "tasks.qualification.monitor_active_suppliers_task": {"queue": "qualification_queue"},
         "src.worker_ia.avaliar_amostra": {"queue": "ai_multimodal_queue"},
         "tasks.qualification.consultar_trends": {"queue": "trends_queue"},
+        "tasks.qualification.coletar_mercado_livre": {"queue": "trends_queue"},
         "src.worker_ia.gerar_variacoes_copy": {"queue": "ai_multimodal_queue"},
     },
     beat_schedule=_beat_schedule(),

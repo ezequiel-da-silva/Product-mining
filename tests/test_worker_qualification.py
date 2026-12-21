@@ -991,3 +991,13 @@ def test_lote_revisao_respeita_padrao_e_variavel_de_ambiente(monkeypatch):
 
     monkeypatch.setenv("LOTE_REVISAO_CONCLUIDAS", "invalido")
     assert wq._lote_revisao() == 5
+
+
+def test_on_conflict_url_destino_incrementa_vezes_visto():
+    import inspect
+
+    from src import worker_qualification as wq
+
+    fonte = inspect.getsource(wq._persistir_oferta)
+    assert "ON CONFLICT (url_destino) DO UPDATE" in fonte
+    assert "vezes_visto = COALESCE(ofertas.vezes_visto, 1) + 1" in fonte

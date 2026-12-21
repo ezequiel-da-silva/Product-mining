@@ -898,3 +898,13 @@ def test_solicitar_exportacao_shopify_faz_commit_e_rollback_em_erro():
         dashboard.solicitar_exportacao_shopify(conn_erro, 77)
     conn_erro.commit.assert_not_called()
     conn_erro.rollback.assert_called_once()
+
+
+def test_rotulo_vezes_visto_tolera_ausente_e_formata_maior_que_um():
+    from src.dashboard import rotulo_vezes_visto
+
+    assert rotulo_vezes_visto(None) is None
+    assert rotulo_vezes_visto({}) is None
+    assert rotulo_vezes_visto({"vezes_visto": None}) is None
+    assert rotulo_vezes_visto({"vezes_visto": 1}) is None
+    assert rotulo_vezes_visto({"vezes_visto": 4}) == "Visto 4x"

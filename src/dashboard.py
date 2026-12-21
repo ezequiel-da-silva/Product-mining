@@ -68,7 +68,7 @@ COLUNAS_OFERTA = """
     canonical_supplier_url, fornecedor_score_confianca, score_auditoria_ia,
     motivo_bloqueio_url, termos_busca, trends_termo, trends_indice_12m,
     trends_variacao_30d, trends_serie, trends_selo, trends_status,
-    nivel_risco, alertas_risco
+    nivel_risco, alertas_risco, vezes_visto
 """
 ROTULOS_OFERTAS = {
     "id": "Identificador",
@@ -538,10 +538,28 @@ def _faixa_do_rotulo(texto: str) -> str:
     return "estimativa"
 
 
+def rotulo_vezes_visto(oferta: dict | None) -> str | None:
+    if not isinstance(oferta, dict):
+        return None
+    bruto = oferta.get("vezes_visto")
+    if isinstance(bruto, bool) or bruto is None:
+        return None
+    try:
+        total = int(bruto)
+    except (TypeError, ValueError):
+        return None
+    if total <= 1:
+        return None
+    return f"Visto {total}x"
+
+
 def _mostrar_margem(valor: object, moeda: str | None = None, oferta: dict | None = None) -> None:
     texto = rotulo_margem(valor, moeda, oferta=oferta)
     st.caption(texto)
     st.html(html_badge(texto, _faixa_do_rotulo(texto)))
+    visto = rotulo_vezes_visto(oferta)
+    if visto:
+        st.html(html_badge(visto, "estimativa"))
     if isinstance(oferta, dict) and _cogs_na_moeda_da_venda(oferta):
         st.html(html_badge(rotulo_cogs(oferta), "estimativa"))
     else:

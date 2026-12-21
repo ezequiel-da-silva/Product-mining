@@ -142,6 +142,8 @@ def abrir_requisicao_fixada(
     headers: dict[str, str] | None = None,
     stream: bool = True,
     somente_https: bool = False,
+    method: str = "GET",
+    data: dict[str, str] | None = None,
 ) -> requests.Response:
     """Abre conexão HTTP(S) no IP já validado preservando SNI, TLS (verify=True) e Host."""
     partes = urlsplit(url)
@@ -150,6 +152,9 @@ def abrir_requisicao_fixada(
         raise ValueError("URL inválida ou esquema não permitido.")
     if _ip_proibido(ip):
         raise ValueError("Endereço IP não público recusado.")
+    verbo = method.strip().upper()
+    if verbo not in {"GET", "POST", "HEAD"}:
+        raise ValueError("Método HTTP não permitido.")
 
     sessao = requests.Session()
     sessao.trust_env = False
@@ -158,13 +163,15 @@ def abrir_requisicao_fixada(
     if not somente_https:
         sessao.mount("http://", adaptador)
     try:
-        resposta = sessao.get(
+        resposta = sessao.request(
+            verbo,
             url,
             allow_redirects=False,
             timeout=timeout,
             stream=stream,
             verify=True,
             headers=headers,
+            data=data,
         )
     except Exception:
         sessao.close()
