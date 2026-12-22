@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.10.0](https://github.com/ezequiel-da-silva/Product-mining/compare/v0.9.0...v0.10.0) (2026-12-22)
+
+
+### Features
+
+* add new agent skills and update contributing guidelines ([40fdd6f](https://github.com/ezequiel-da-silva/Product-mining/commit/40fdd6f746c6953196f4a89af9557d337a5d169b))
+* add tipo_angulo field and related functionality ([7dc0cbf](https://github.com/ezequiel-da-silva/Product-mining/commit/7dc0cbf2c5d1cb22a45233bc08bd2a9ee8ea0c30))
+* **cogs:** add manual COGS flow, ATIVAR_SOURCING_HTTP flag, and niche freight seed ([ab669f5](https://github.com/ezequiel-da-silva/Product-mining/commit/ab669f58d6eb3d34c57e28f2cf8d9d0b66ab779d))
+* **dash,infra:** add BR fiscal simulation calculator, Google Trends fallback, and container isolation ([3361b32](https://github.com/ezequiel-da-silva/Product-mining/commit/3361b32908c7c421081652ff514c51148a1b83af))
+* enhance ofertas schema and Shopify integration ([b6a746a](https://github.com/ezequiel-da-silva/Product-mining/commit/b6a746a72bba74ed3aeda305179ef02774fdcc54))
+* enhance Shopify integration and add reprocessing functionality ([ca66dc7](https://github.com/ezequiel-da-silva/Product-mining/commit/ca66dc737c398dddeae9f9fcb15dc92c2bcc95ed))
+* implement risk assessment features in ofertas schema ([f9d1a87](https://github.com/ezequiel-da-silva/Product-mining/commit/f9d1a871a8ad8443a3e74274c00bb984b179b34f))
+* integrate Google Trends functionality into ofertas schema ([b9aa5b8](https://github.com/ezequiel-da-silva/Product-mining/commit/b9aa5b8d1053a17263cae5982fabf2b5c081028f))
+* **p2:** add R2 orphan reconciliation, vezes_visto counter, ML connector and runbook ([e360a98](https://github.com/ezequiel-da-silva/Product-mining/commit/e360a98b116e6f9e0a75e250bb17ef386436c3fd))
+* **p2b:** calibrate trends persistence rules, add assisted sourcing links and group domain count ([ff2a741](https://github.com/ezequiel-da-silva/Product-mining/commit/ff2a7417252cd6bdd6afad64921f0b0ed43dc51c))
+
+
+### Bug Fixes
+
+* improve error handling, HTML escaping, and Redis security in workers and exporters ([52f77fb](https://github.com/ezequiel-da-silva/Product-mining/commit/52f77fb9a448d9ca2177839616d3208ba939e7b4))
+* **ops:** pause secondary AI beat tasks, add embedding backfill, refine egress breaker ([a6da309](https://github.com/ezequiel-da-silva/Product-mining/commit/a6da3096794bf1d17946b61863195056af9d9aba))
+* **pipeline:** persist REST Shopify draft ID, complement CNY parity, stop empty scrolls, and filter URL noise ([b37f91f](https://github.com/ezequiel-da-silva/Product-mining/commit/b37f91f6393c61bf4940f12b59a67bce210b3f25))
+* use explicit boolean parameter for `dados_comerciais_ausentes` in worker_ia ([c2bae71](https://github.com/ezequiel-da-silva/Product-mining/commit/c2bae71f8b183bbc4cf019622b3bbff3b23f6a49))
+
 ## [0.9.0](https://github.com/ezequiel-da-silva/Product-mining/compare/v0.8.1...v0.9.0) (2026-11-09)
 
 
