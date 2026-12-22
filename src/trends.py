@@ -201,7 +201,7 @@ FROM ofertas
 WHERE oferta_canonica_id IS NULL
   AND status_qualificacao = 'concluido'
   AND score > 40
-  AND venda_brl IS NOT NULL
+  AND (venda_brl IS NOT NULL OR preco_oferta_estimado IS NOT NULL)
   AND fornecedor_consultado_em IS NOT NULL
   AND trends_consultado_em IS NULL
   AND jsonb_typeof(termos_busca) = 'array'

@@ -84,15 +84,22 @@ def resolver_imagem(direta: object, html_destino: str | None) -> str | None:
     return None
 
 
-def _paginas_busca(imagem: str) -> list[str]:
+def _buscar_paginas_imagem(imagem: str) -> tuple[list[str], int]:
     paginas: list[str] = []
+    tentativas = 0
     for origem in ("1688", "aliexpress"):
         endereco = url_busca_imagem(origem, imagem)
         if not endereco:
             continue
+        tentativas += 1
         html = buscar_html(endereco)
-        if html:
+        if html and html.strip():
             paginas.append(html)
+    return paginas, tentativas
+
+
+def _paginas_busca(imagem: str) -> list[str]:
+    paginas, _tentativas = _buscar_paginas_imagem(imagem)
     return paginas
 
 
@@ -129,16 +136,35 @@ def _primeiro_com_preco(urls: list[str]) -> tuple[Candidato | None, list[dict]]:
     return None, []
 
 
-def consultar_imagem(imagem: str) -> tuple[Candidato | None, list[dict]]:
-    paginas = _paginas_busca(imagem)
+def _consultar_imagem_com_motivo(imagem: str) -> tuple[Candidato | None, list[dict], str | None]:
+    paginas, tentativas = _buscar_paginas_imagem(imagem)
+    if tentativas == 0:
+        logger.info("Busca de fornecedor sem resultado (motivo=sem_paginas_busca).")
+        return None, [], "sem_paginas_busca"
+    if not paginas:
+        logger.info("Busca de fornecedor sem resultado (motivo=html_vazio_ou_bloqueado).")
+        return None, [], "html_vazio_ou_bloqueado"
     candidatos: list[Candidato] = []
     for html in paginas:
         candidatos.extend(extrair_fornecedores(html))
     escolhido = escolher_cogs(candidatos)
     if escolhido is None:
-        return _primeiro_com_preco(_urls_novas(paginas, {candidato.url for candidato in candidatos}))
+        urls = _urls_novas(paginas, {candidato.url for candidato in candidatos})
+        if not urls:
+            logger.info("Busca de fornecedor sem resultado (motivo=sem_urls_produto).")
+            return None, [], "sem_urls_produto"
+        escolhido_pagina, provas_pagina = _primeiro_com_preco(urls)
+        if escolhido_pagina is None:
+            logger.info("Busca de fornecedor sem resultado (motivo=sem_preco_nas_paginas).")
+            return None, [], "sem_preco_nas_paginas"
+        return escolhido_pagina, provas_pagina, None
     html_produto = buscar_html(escolhido.url)
     provas = extrair_provas(html_produto) if html_produto else []
+    return escolhido, provas, None
+
+
+def consultar_imagem(imagem: str) -> tuple[Candidato | None, list[dict]]:
+    escolhido, provas, _motivo = _consultar_imagem_com_motivo(imagem)
     return escolhido, provas
 
 
@@ -147,7 +173,10 @@ def aplicar_fornecedor(conn, linha: dict) -> bool:
     destino = linha.get("url_destino")
     html_destino = buscar_html(destino.strip()) if isinstance(destino, str) and destino.strip() else None
     imagem = resolver_imagem(linha.get("url_imagem_criativo"), html_destino)
-    escolhido, provas = consultar_imagem(imagem) if imagem else (None, [])
+    if imagem:
+        escolhido, provas, motivo = _consultar_imagem_com_motivo(imagem)
+    else:
+        escolhido, provas, motivo = None, [], "sem_imagem_utilizavel"
     if provas:
         provas = arquivar_fotos(linha.get("id"), provas)
     margem = None
@@ -186,7 +215,11 @@ def aplicar_fornecedor(conn, linha: dict) -> bool:
     if gravou and escolhido is not None:
         logger.info("Oferta %s recebeu COGS de %s.", linha.get("id"), escolhido.origem)
     elif gravou:
-        logger.info("Oferta %s ficou sem fornecedor identificado.", linha.get("id"))
+        logger.info(
+            "Oferta %s ficou sem fornecedor identificado (motivo=%s).",
+            linha.get("id"),
+            motivo or "desconhecido",
+        )
     return gravou
 
 

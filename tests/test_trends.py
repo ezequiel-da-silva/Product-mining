@@ -109,8 +109,52 @@ def test_429_nao_grava_e_interrompe(monkeypatch):
     consulta = cursor.execute.call_args_list[0].args[0]
     assert "oferta_canonica_id IS NULL" in consulta
     assert "score > 40" in consulta
-    assert "venda_brl IS NOT NULL" in consulta
+    assert "(venda_brl IS NOT NULL OR preco_oferta_estimado IS NOT NULL)" in consulta
     assert "fornecedor_consultado_em IS NOT NULL" in consulta
+
+
+def test_sql_candidatas_seleciona_preco_estimado_sem_venda_brl_e_rejeita_sem_ambos():
+    import sqlite3
+
+    from src.trends import SQL_CANDIDATAS
+
+    assert "(venda_brl IS NOT NULL OR preco_oferta_estimado IS NOT NULL)" in SQL_CANDIDATAS
+    sql_sqlite = (
+        SQL_CANDIDATAS.replace("jsonb_typeof(termos_busca) = 'array'", "termos_busca LIKE '[%'")
+        .replace("jsonb_array_length(termos_busca) >= 1", "length(termos_busca) > 2")
+        .replace("%(limite)s", "10")
+    )
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        """
+        CREATE TABLE ofertas (
+            id INTEGER PRIMARY KEY,
+            termos_busca TEXT,
+            oferta_canonica_id INTEGER,
+            status_qualificacao TEXT,
+            score INTEGER,
+            venda_brl REAL,
+            preco_oferta_estimado REAL,
+            fornecedor_consultado_em TEXT,
+            trends_consultado_em TEXT
+        )
+        """
+    )
+    conn.executemany(
+        """
+        INSERT INTO ofertas (
+            id, termos_busca, oferta_canonica_id, status_qualificacao, score,
+            venda_brl, preco_oferta_estimado, fornecedor_consultado_em, trends_consultado_em
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            (1, '["massageador"]', None, "concluido", 70, None, 129.90, "2026-12-22", None),
+            (2, '["sem preco"]', None, "concluido", 80, None, None, "2026-12-22", None),
+            (3, '["com venda brl"]', None, "concluido", 60, 99.90, None, "2026-12-22", None),
+        ],
+    )
+    ids = [linha[0] for linha in conn.execute(sql_sqlite).fetchall()]
+    assert ids == [1, 3]
 
 
 def test_serie_vazia_grava_indisponivel_e_segue(monkeypatch):

@@ -172,7 +172,7 @@ def converter_para_brl(valor: object, moeda: object, taxas: dict[str, Decimal]) 
 
 
 def completar_brl(cur, oferta_id: int, venda: object, moeda_venda: object, cogs: object, moeda_cogs: object) -> bool:
-    """Preenche as colunas em BRL quando há taxa. Não mexe no preço nem no COGS de origem."""
+    """Preenche venda_brl e cogs_brl de forma independente quando há taxa. Não mexe nos valores de origem."""
     from datetime import datetime
     from zoneinfo import ZoneInfo
 
@@ -180,25 +180,28 @@ def completar_brl(cur, oferta_id: int, venda: object, moeda_venda: object, cogs:
     taxas, fonte = taxas_do_dia(cur, vigencia)
     venda_brl = converter_para_brl(venda, moeda_venda, taxas)
     cogs_brl = converter_para_brl(cogs, moeda_cogs, taxas)
-    if venda_brl is None or cogs_brl is None:
+    if venda_brl is None and cogs_brl is None:
         return False
-    if moeda_venda == moeda_cogs == "BRL":
-        fonte = None
+    usou_cambio = (venda_brl is not None and moeda_venda != "BRL") or (cogs_brl is not None and moeda_cogs != "BRL")
+    fonte_gravada = fonte if usou_cambio else None
     cur.execute(
         """
         UPDATE ofertas
-        SET venda_brl = %(venda)s,
-            cogs_brl = %(cogs)s,
-            paridade_vigencia = %(vigencia)s,
-            paridade_fonte = %(fonte)s
+        SET venda_brl = COALESCE(venda_brl, %(venda)s::numeric),
+            cogs_brl = COALESCE(cogs_brl, %(cogs)s::numeric),
+            paridade_vigencia = COALESCE(%(vigencia)s::date, paridade_vigencia),
+            paridade_fonte = COALESCE(%(fonte)s::text, paridade_fonte)
         WHERE id = %(id)s
-          AND venda_brl IS NULL
+          AND (
+              (venda_brl IS NULL AND %(venda)s::numeric IS NOT NULL)
+              OR (cogs_brl IS NULL AND %(cogs)s::numeric IS NOT NULL)
+          )
         """,
         {
             "venda": venda_brl,
             "cogs": cogs_brl,
-            "vigencia": vigencia if fonte else None,
-            "fonte": fonte,
+            "vigencia": vigencia if fonte_gravada else None,
+            "fonte": fonte_gravada,
             "id": oferta_id,
         },
     )

@@ -303,10 +303,11 @@ def _preencher_brl_pendente(cur) -> int:
         """
         SELECT id, preco_oferta_estimado, preco_moeda, cogs_estimado, cogs_moeda
         FROM ofertas
-        WHERE venda_brl IS NULL
-          AND preco_oferta_estimado IS NOT NULL
-          AND cogs_estimado IS NOT NULL
-          AND status_qualificacao = 'concluido'
+        WHERE status_qualificacao = 'concluido'
+          AND (
+              (venda_brl IS NULL AND preco_oferta_estimado IS NOT NULL)
+              OR (cogs_brl IS NULL AND cogs_estimado IS NOT NULL)
+          )
         ORDER BY id
         LIMIT 50
         """

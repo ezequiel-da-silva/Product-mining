@@ -108,3 +108,62 @@ def test_sem_imagem_ainda_registra_a_tentativa(monkeypatch):
     assert params["moeda"] is None
     assert params["provas"] is None
     assert "fornecedor_consultado_em = CURRENT_TIMESTAMP" in _consulta
+
+
+def test_aplicar_fornecedor_loga_sem_imagem_utilizavel(monkeypatch, caplog):
+    import src.fornecedor as fornecedor
+
+    monkeypatch.setattr(fornecedor, "buscar_html", lambda _url: None)
+    monkeypatch.setattr(fornecedor, "host_publico", lambda _host: False)
+    cursor = MagicMock()
+    cursor.rowcount = 1
+    conexao = MagicMock()
+    conexao.cursor.return_value.__enter__.return_value = cursor
+
+    with caplog.at_level("INFO", logger="src.fornecedor"):
+        assert aplicar_fornecedor(
+            conexao,
+            {
+                "id": 21,
+                "url_destino": "https://loja.example/p?token=segredo123",
+                "url_imagem_criativo": "https://127.0.0.1/img.jpg?sig=vazamento",
+            },
+        )
+
+    assert any("motivo=sem_imagem_utilizavel" in msg for msg in caplog.messages)
+    assert not any("segredo123" in msg or "vazamento" in msg for msg in caplog.messages)
+
+
+def test_consultar_imagem_loga_motivos_objetivos_de_ausencia(monkeypatch, caplog):
+    import src.fornecedor as fornecedor
+
+    monkeypatch.setattr(fornecedor, "url_busca_imagem", lambda _origem, _img: None)
+    with caplog.at_level("INFO", logger="src.fornecedor"):
+        assert fornecedor.consultar_imagem("https://cdn.example/img.jpg?token=abc") == (None, [])
+    assert any("motivo=sem_paginas_busca" in msg for msg in caplog.messages)
+    assert not any("token=abc" in msg for msg in caplog.messages)
+
+    caplog.clear()
+    monkeypatch.setattr(fornecedor, "url_busca_imagem", lambda origem, _img: f"https://{origem}.example/busca?q=1")
+    monkeypatch.setattr(fornecedor, "buscar_html", lambda _url: "")
+    with caplog.at_level("INFO", logger="src.fornecedor"):
+        assert fornecedor.consultar_imagem("https://cdn.example/img.jpg?token=abc") == (None, [])
+    assert any("motivo=html_vazio_ou_bloqueado" in msg for msg in caplog.messages)
+
+    caplog.clear()
+    monkeypatch.setattr(fornecedor, "buscar_html", lambda _url: "<html><body>sem itens</body></html>")
+    with caplog.at_level("INFO", logger="src.fornecedor"):
+        assert fornecedor.consultar_imagem("https://cdn.example/img.jpg") == (None, [])
+    assert any("motivo=sem_urls_produto" in msg for msg in caplog.messages)
+
+    caplog.clear()
+
+    def html_com_url_sem_preco(url: str):
+        if "busca" in url:
+            return '<a href="https://detail.1688.com/offer/999.html">item</a>'
+        return "<html><body>pagina sem json de preco</body></html>"
+
+    monkeypatch.setattr(fornecedor, "buscar_html", html_com_url_sem_preco)
+    with caplog.at_level("INFO", logger="src.fornecedor"):
+        assert fornecedor.consultar_imagem("https://cdn.example/img.jpg") == (None, [])
+    assert any("motivo=sem_preco_nas_paginas" in msg for msg in caplog.messages)

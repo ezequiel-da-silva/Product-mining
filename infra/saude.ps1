@@ -65,6 +65,8 @@ foreach ($svc in $esperados) {
     $ok = ($state -eq "running") -and ([string]::IsNullOrEmpty($health) -or $health -eq "healthy")
     if ($ok) {
         Write-Host ("  [OK]     {0}: {1}{2}" -f $svc, $state, $infoHealth) -ForegroundColor Green
+    } elseif ($svc -eq "ad-producer" -and $state -in @("exited", "created")) {
+        Write-Host ("  [PAUSADO] {0}: {1} (sob demanda)" -f $svc, $state) -ForegroundColor Yellow
     } elseif ($state -in @("exited", "dead")) {
         Write-Host ("  [FALHA]  {0}: {1}{2}" -f $svc, $state, $infoHealth) -ForegroundColor Red
         $foraDoNormal += $svc
