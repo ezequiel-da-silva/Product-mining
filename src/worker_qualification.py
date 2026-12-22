@@ -103,8 +103,18 @@ ECOMMERCE_MARKERS = (
     "lojaintegrada",
 )
 # Caminhos típicos de página de produto em loja com domínio próprio.
-PRODUTO_PATH_MARKERS = ("/products/", "/produto/", "/produtos/", "/collections/", "/colecoes/")
-# Destino que não é loja: perfil, conversa, marketplace de terceiros.
+PRODUTO_PATH_MARKERS = ("/products/", "/produto/", "/produtos/")
+# Segmentos de listagem, busca ou categoria (não são página de produto único).
+PATHS_LISTAGEM_OU_BUSCA = (
+    "collections",
+    "colecoes",
+    "search",
+    "busca",
+    "categoria",
+    "categorias",
+    "category",
+)
+# Destino que não é loja: perfil, conversa, afiliado/encurtador ou marketplace de terceiros.
 HOSTS_SEM_LOJA = (
     "instagram.com",
     "wa.me",
@@ -115,6 +125,15 @@ HOSTS_SEM_LOJA = (
     "shopee.com.br",
     "amazon.com.br",
     "olx.com.br",
+    "amzn.to",
+    "shope.ee",
+    "s.click.aliexpress.com",
+    "meli.la",
+    "linktr.ee",
+    "tiktok.com",
+    "youtube.com",
+    "youtu.be",
+    "t.me",
 )
 TETO_SEM_LOJA = 10
 # Ingresso, evento e inscrição não são produto físico: o score zera.
@@ -228,9 +247,17 @@ def _url_bloqueada(url: str) -> bool:
     return any(marker in normalized for marker in HOSTS_E_PATHS_BLOQUEADOS)
 
 
+def _url_listagem_ou_busca(url: str) -> bool:
+    path = (urlsplit(url.strip()).path or "").lower()
+    if any(marker in path for marker in PRODUTO_PATH_MARKERS):
+        return False
+    segmentos = [seg for seg in path.split("/") if seg]
+    return any(seg in PATHS_LISTAGEM_OU_BUSCA for seg in segmentos)
+
+
 def _url_ecommerce(url: str) -> bool:
     normalized = url.lower()
-    if _url_bloqueada(normalized) or _host_sem_loja(normalized):
+    if _url_bloqueada(normalized) or _host_sem_loja(normalized) or _url_listagem_ou_busca(url):
         return False
     return any(marker in normalized for marker in ECOMMERCE_MARKERS) or any(
         marker in normalized for marker in PRODUTO_PATH_MARKERS
@@ -248,10 +275,10 @@ def _calcular_score(campos: dict) -> int:
     if isinstance(destination, str):
         if _url_bloqueada(destination):
             return 0
+        if _host_sem_loja(destination) or _url_listagem_ou_busca(destination):
+            return min(score, TETO_SEM_LOJA)
         if _url_ecommerce(destination):
             score += 25
-        elif _host_sem_loja(destination):
-            return min(score, TETO_SEM_LOJA)
 
     return min(score, TETO_HEURISTICO)
 

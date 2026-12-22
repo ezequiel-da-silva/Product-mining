@@ -216,6 +216,8 @@ class _CursorCogsManual:
             self.oferta["cogs_moeda"] = params["moeda"]
             self.oferta["cogs_brl"] = params["cogs_brl"]
             self.oferta["cogs_usd"] = params["cogs_usd"]
+            self.oferta["paridade_vigencia"] = params["vigencia"]
+            self.oferta["paridade_fonte"] = params["fonte"]
             self.oferta["fornecedor_origem"] = "manual"
             self.oferta["fornecedor_status"] = "ok"
             if params["atualizar_url"]:
@@ -357,3 +359,59 @@ def test_enviar_integracao_evento_processa_cogs_manual_sem_webhook_nem_shopify(m
     assert len(enviados) == 1
     assert enviados[0][0] == 91
     assert "corpo->>'tipo' = 'cogs_manual'" in cursor.execute.call_args.args[0]
+
+
+def test_registrar_cogs_manual_preserva_vigencia_e_fonte_de_cny_em_fallback_misto(monkeypatch):
+    from datetime import date
+
+    import src.fornecedor as fornecedor
+
+    taxas = [
+        {"moeda_origem": "USD", "taxa": Decimal("5.66"), "fonte": "bacen", "vigencia": date(2026, 12, 22)},
+        {
+            "moeda_origem": "CNY",
+            "taxa": Decimal("0.86"),
+            "fonte": "awesomeapi",
+            "vigencia": date(2026, 12, 12),
+            "hoje": False,
+        },
+    ]
+    cur = _CursorCogsManual(taxas=taxas)
+    fornecedor.registrar_cogs_manual(cur, 55, Decimal("25.00"), "CNY")
+    assert cur.oferta["paridade_fonte"] == "awesomeapi"
+    assert cur.oferta["paridade_vigencia"] == date(2026, 12, 12)
+
+
+def test_enriquecer_rest_shopify_persiste_shopify_product_id(monkeypatch):
+    import src.loja as loja
+    import src.operacao as operacao
+
+    registrados: list[tuple[int, str]] = []
+    lembrados: list[tuple[int, dict]] = []
+
+    cursor = MagicMock()
+    cursor.fetchone.return_value = {
+        "id": 27371,
+        "nicho": "Moda",
+        "copy_texto": "Brinco",
+        "venda_brl": Decimal("109.90"),
+        "cogs_brl": Decimal("21.50"),
+        "margem_liquida_brl": Decimal("42.32"),
+        "shopify_product_id": None,
+        "oferta_hormozi_json": None,
+    }
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cursor
+    pool = MagicMock()
+    pool.connection.return_value.__enter__.return_value = conn
+
+    monkeypatch.setattr(operacao, "_pool", lambda: pool)
+    monkeypatch.setattr(loja, "rascunho_shopify", lambda _oferta: "987654321")
+    monkeypatch.setattr(operacao, "_registrar_exportacao_shopify", lambda oid, pid: registrados.append((oid, pid)))
+    monkeypatch.setattr(operacao, "_lembrar_corpo", lambda eid, corpo: lembrados.append((eid, corpo)))
+
+    enriquecido = operacao._enriquecer(10, {"oferta_id": 27371, "estado": "estrelada"}, loja=True)
+    assert registrados == [(27371, "987654321")]
+    assert enriquecido["shopify_product_id"] == "987654321"
+    assert enriquecido["loja_produto_id"] == "987654321"
+    assert len(lembrados) == 1

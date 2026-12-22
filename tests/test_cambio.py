@@ -173,3 +173,61 @@ def test_taxas_do_dia_faz_fallback_para_cotacao_mais_recente_quando_moeda_falta_
     taxas, fonte = taxas_do_dia(_CurFallback(), date(2026, 12, 22))
     assert taxas == {"USD": Decimal("5.40"), "CNY": Decimal("0.72")}
     assert fonte == "bacen"
+
+
+def test_coletar_paridades_complementa_cny_via_awesomeapi_quando_bacen_traz_so_usd():
+    import json
+
+    from src.cambio import URL_AWESOME, coletar_paridades
+
+    def buscar_fake(url: str) -> str | None:
+        if "olinda.bcb.gov.br" in url and "USD" in url:
+            return json.dumps({"value": [{"cotacaoVenda": "5.6635"}]})
+        if "olinda.bcb.gov.br" in url and "CNY" in url:
+            return json.dumps({"value": []})
+        if url == URL_AWESOME:
+            return json.dumps({"USDBRL": {"bid": "5.70"}, "CNYBRL": {"bid": "0.86"}})
+        return None
+
+    linhas = coletar_paridades(date(2026, 12, 22), buscar=buscar_fake)
+    assert linhas == [
+        ("USD", Decimal("5.6635"), "bacen"),
+        ("CNY", Decimal("0.86"), "awesomeapi"),
+    ]
+
+
+def test_taxas_com_origem_preserva_fonte_e_vigencia_real_por_moeda():
+    from src.cambio import taxas_com_origem
+
+    class _CurMisto:
+        def __init__(self):
+            self._rows = []
+
+        def execute(self, sql: str, params: dict | None = None):
+            if "DISTINCT ON" in sql:
+                self._rows = [
+                    {
+                        "moeda_origem": "CNY",
+                        "taxa": Decimal("0.86"),
+                        "fonte": "awesomeapi",
+                        "vigencia": date(2026, 12, 12),
+                    }
+                ]
+            elif "fonte = 'bacen'" in sql:
+                self._rows = [
+                    {
+                        "moeda_origem": "USD",
+                        "taxa": Decimal("5.66"),
+                        "fonte": "bacen",
+                        "vigencia": date(2026, 12, 22),
+                    }
+                ]
+            elif "fonte = 'awesomeapi'" in sql:
+                self._rows = []
+
+        def fetchall(self):
+            return list(self._rows)
+
+    origens = taxas_com_origem(_CurMisto(), date(2026, 12, 22))
+    assert origens["USD"] == (Decimal("5.66"), "bacen", date(2026, 12, 22))
+    assert origens["CNY"] == (Decimal("0.86"), "awesomeapi", date(2026, 12, 12))

@@ -113,3 +113,46 @@ def test_fila_cheia_pausa_na_mesma_pagina_sem_encerrar(monkeypatch, caplog):
     assert chamadas["n"] == 12
     assert pausas == [60] * 11
     assert "Encerrando Producer" not in caplog.text
+
+
+def test_rotina_extracao_interrompe_apos_ciclos_vazios_consecutivos(monkeypatch, caplog):
+    from src import producer
+
+    monkeypatch.setenv("MAX_CICLOS_VAZIOS_SCROLL", "3")
+    page = MagicMock()
+    with patch.object(producer, "stealth_sync", lambda _page: None):
+        with caplog.at_level(logging.INFO, logger="src.producer"):
+            producer.rotina_extracao(page)
+
+    assert page.evaluate.call_count == 3
+    assert any("3 ciclos consecutivos sem anúncios novos" in msg for msg in caplog.messages)
+
+
+def test_rotina_extracao_reseta_contador_quando_surgem_novos_anuncios(monkeypatch):
+    from src import producer
+
+    monkeypatch.setenv("MAX_CICLOS_VAZIOS_SCROLL", "2")
+    page = MagicMock()
+    handlers = []
+    page.on.side_effect = lambda _event, callback: handlers.append(callback)
+    ciclo = {"n": 0}
+
+    def ao_rolar(_script):
+        ciclo["n"] += 1
+        if ciclo["n"] == 2:
+            response = MagicMock()
+            response.url = "https://www.facebook.com/ads/library/api/graphql/"
+            response.status = 200
+            response.body.return_value = b'{"data":{"edges":[{"node":{"ad_archive_id":"ad-99"}}]}}'
+            for callback in handlers:
+                callback(response)
+
+    page.evaluate.side_effect = ao_rolar
+    with (
+        patch.object(producer, "stealth_sync", lambda _page: None),
+        patch.object(producer, "despachar_anuncio_capturado", lambda _payload: True),
+    ):
+        producer.rotina_extracao(page)
+
+    # Ciclo 1 vazio (1), ciclo 2 com anúncio (0), ciclo 3 vazio (1), ciclo 4 vazio (2 -> para)
+    assert page.evaluate.call_count == 4

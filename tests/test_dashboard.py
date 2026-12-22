@@ -996,3 +996,55 @@ def test_formulario_cogs_manual_renderiza_e_submete_no_card(monkeypatch):
     assert enfileirados == [(31, 12.5, "USD", "https://cdn.example/f", False)]
     assert mensagens and mensagens[0][0] == "success"
     assert reruns == [True]
+
+
+def test_escrever_trends_exibe_indice_medio_12m_junto_com_variacao_30d(monkeypatch):
+    import src.dashboard as dashboard
+
+    captions: list[str] = []
+
+    class _Ctx:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class _StTrends:
+        def container(self, **_kwargs):
+            return _Ctx()
+
+        def markdown(self, _txt):
+            pass
+
+        def caption(self, txt):
+            captions.append(str(txt))
+
+        def line_chart(self, _data):
+            pass
+
+    monkeypatch.setattr(dashboard, "st", _StTrends())
+    dashboard._escrever_trends(
+        {
+            "trends_status": "consultado",
+            "trends_selo": "em_alta",
+            "trends_termo": "brinco argola",
+            "trends_indice_12m": 34.5,
+            "trends_variacao_30d": 42,
+            "trends_serie": [{"mes": "2026-12", "indice": 40}],
+        }
+    )
+    assert any("Índice médio 12 meses: 34.5" in c for c in captions)
+    assert any("Variação 30 dias: 42%" in c for c in captions)
+
+    captions.clear()
+    dashboard._escrever_trends(
+        {
+            "trends_status": "consultado",
+            "trends_selo": "estavel",
+            "trends_termo": "brinco argola",
+            "trends_indice_12m": None,
+            "trends_variacao_30d": None,
+        }
+    )
+    assert not any("Índice médio 12 meses" in c for c in captions)

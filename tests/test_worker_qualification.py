@@ -1029,3 +1029,37 @@ def test_ativar_sourcing_http_false_bloqueia_chamadas_em_revisar_concluidas_e_fo
 
     res_rev = wq.revisar_fornecedores()
     assert res_rev == {"lidos": 0, "fila": 0, "status": "desativado"}
+
+
+def test_calcular_score_penaliza_listagens_buscas_e_afiliados_mas_preserva_produto_em_colecao():
+    from src.worker_qualification import TETO_SEM_LOJA, _calcular_score
+
+    def _base(url: str) -> dict:
+        return {
+            "url_destino": url,
+            "video_url": "https://video.fbcdn.net/v/teste.mp4",
+            "tipo_cta": "Comprar agora",
+        }
+
+    ruidos = [
+        "https://loja.exemplo.com.br/collections/brincos",
+        "https://loja.exemplo.com.br/colecoes/verao",
+        "https://loja.exemplo.com.br/search/?q=MAXI",
+        "https://loja.exemplo.com.br/search?q=MAXI",
+        "https://loja.exemplo.com.br/busca?q=brinco",
+        "https://loja.exemplo.com.br/categoria/joias",
+        "https://loja.exemplo.com.br/categorias/pet",
+        "https://loja.exemplo.com.br/category/beauty",
+        "https://minhaloja.myshopify.com/collections/brincos",
+        "https://amzn.to/3xyz123",
+        "https://shope.ee/9abc456",
+        "https://s.click.aliexpress.com/e/_dAbCdEf",
+        "https://meli.la/1AbCdEf",
+        "https://linktr.ee/lojateste",
+        "https://www.tiktok.com/@lojateste/video/123",
+    ]
+    for url in ruidos:
+        assert _calcular_score(_base(url)) <= TETO_SEM_LOJA, url
+
+    assert _calcular_score(_base("https://loja.exemplo.com.br/collections/verao/products/argola")) == 55
+    assert _calcular_score(_base("https://minhaloja.myshopify.com/collections/verao/products/argola")) == 55

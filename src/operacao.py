@@ -471,6 +471,10 @@ def _enriquecer(evento_id: int, corpo: dict, loja: bool) -> dict:
         identificador = rascunho_shopify(enriquecido)
         if not identificador:
             raise RuntimeError("rascunho da loja não foi criado")
+        oferta_id = enriquecido.get("oferta_id")
+        if isinstance(oferta_id, int) and not isinstance(oferta_id, bool):
+            _registrar_exportacao_shopify(oferta_id, identificador)
+        enriquecido["shopify_product_id"] = identificador
     enriquecido["loja_produto_id"] = identificador
     _lembrar_corpo(evento_id, enriquecido)
     return enriquecido

@@ -88,20 +88,24 @@ def buscar_texto_permitido(url: str) -> str | None:
 
 
 def coletar_paridades(vigencia: date, buscar=buscar_texto_permitido) -> list[tuple[str, Decimal, str]]:
-    """AwesomeAPI só entra se o Bacen não gravou nenhuma linha naquele dia."""
+    """Prioriza o Bacen por moeda e complementa com AwesomeAPI qualquer moeda ausente (ex.: CNY)."""
     achados: list[tuple[str, Decimal, str]] = []
+    obtidas: set[str] = set()
     for moeda in ("USD", "CNY"):
         corpo = buscar(url_bacen(moeda, vigencia))
         taxa = interpretar_bacen(corpo) if isinstance(corpo, str) else None
         if taxa is not None:
             achados.append((moeda, taxa, "bacen"))
-    if any(fonte == "bacen" for _moeda, _taxa, fonte in achados):
+            obtidas.add(moeda)
+    if len(obtidas) == 2:
         return achados
     corpo = buscar(URL_AWESOME)
     if not isinstance(corpo, str):
         return achados
     for moeda, taxa in interpretar_awesome(corpo).items():
-        achados.append((moeda, taxa, "awesomeapi"))
+        if moeda not in obtidas:
+            achados.append((moeda, taxa, "awesomeapi"))
+            obtidas.add(moeda)
     return achados
 
 
@@ -117,10 +121,29 @@ def gravar_paridades(cur, vigencia: date, linhas: list[tuple[str, Decimal, str]]
         )
 
 
-def taxas_do_dia(cur, vigencia: date) -> tuple[dict[str, Decimal], str | None]:
+def _acumular_origens(
+    destino: dict[str, tuple[Decimal, str, date]],
+    linhas: list[dict],
+    *,
+    fonte_padrao: str,
+    vigencia_padrao: date,
+) -> None:
+    for linha in linhas:
+        taxa = _taxa(linha.get("taxa"))
+        moeda = linha.get("moeda_origem")
+        if taxa is None or not isinstance(moeda, str) or moeda in destino:
+            continue
+        fonte_linha = linha.get("fonte") if isinstance(linha.get("fonte"), str) else fonte_padrao
+        vig_linha = linha.get("vigencia") if isinstance(linha.get("vigencia"), date) else vigencia_padrao
+        destino[moeda] = (taxa, fonte_linha, vig_linha)
+
+
+def taxas_com_origem(cur, vigencia: date) -> dict[str, tuple[Decimal, str, date]]:
+    """Retorna {moeda: (taxa, fonte, vigencia_real)} priorizando Bacen do dia, AwesomeAPI do dia e último histórico."""
+    encontradas: dict[str, tuple[Decimal, str, date]] = {}
     cur.execute(
         """
-        SELECT moeda_origem, taxa, fonte
+        SELECT moeda_origem, taxa, fonte, vigencia
         FROM paridade_cambio
         WHERE moeda_destino = 'BRL'
           AND vigencia = %(vigencia)s
@@ -128,11 +151,11 @@ def taxas_do_dia(cur, vigencia: date) -> tuple[dict[str, Decimal], str | None]:
         """,
         {"vigencia": vigencia},
     )
-    linhas = _linhas(cur)
-    if not linhas:
+    _acumular_origens(encontradas, _linhas(cur), fonte_padrao="bacen", vigencia_padrao=vigencia)
+    if any(moeda not in encontradas for moeda in ("USD", "CNY")):
         cur.execute(
             """
-            SELECT moeda_origem, taxa, fonte
+            SELECT moeda_origem, taxa, fonte, vigencia
             FROM paridade_cambio
             WHERE moeda_destino = 'BRL'
               AND vigencia = %(vigencia)s
@@ -140,20 +163,12 @@ def taxas_do_dia(cur, vigencia: date) -> tuple[dict[str, Decimal], str | None]:
             """,
             {"vigencia": vigencia},
         )
-        linhas = _linhas(cur)
-    taxas: dict[str, Decimal] = {}
-    fonte = None
-    for linha in linhas:
-        taxa = _taxa(linha.get("taxa"))
-        moeda = linha.get("moeda_origem")
-        if taxa is not None and isinstance(moeda, str):
-            taxas[moeda] = taxa
-            fonte = linha.get("fonte") if isinstance(linha.get("fonte"), str) else fonte
-    faltantes = [moeda for moeda in ("USD", "CNY") if moeda not in taxas]
+        _acumular_origens(encontradas, _linhas(cur), fonte_padrao="awesomeapi", vigencia_padrao=vigencia)
+    faltantes = [moeda for moeda in ("USD", "CNY") if moeda not in encontradas]
     if faltantes:
         cur.execute(
             """
-            SELECT DISTINCT ON (moeda_origem) moeda_origem, taxa, fonte
+            SELECT DISTINCT ON (moeda_origem) moeda_origem, taxa, fonte, vigencia
             FROM paridade_cambio
             WHERE moeda_destino = 'BRL'
               AND moeda_origem = ANY(%(moedas)s)
@@ -161,13 +176,20 @@ def taxas_do_dia(cur, vigencia: date) -> tuple[dict[str, Decimal], str | None]:
             """,
             {"moedas": faltantes},
         )
-        for linha in _linhas(cur):
-            taxa = _taxa(linha.get("taxa"))
-            moeda = linha.get("moeda_origem")
-            if taxa is not None and isinstance(moeda, str) and moeda not in taxas:
-                taxas[moeda] = taxa
-                if fonte is None and isinstance(linha.get("fonte"), str):
-                    fonte = linha.get("fonte")
+        _acumular_origens(encontradas, _linhas(cur), fonte_padrao="awesomeapi", vigencia_padrao=vigencia)
+    return encontradas
+
+
+def taxas_do_dia(cur, vigencia: date) -> tuple[dict[str, Decimal], str | None]:
+    origens = taxas_com_origem(cur, vigencia)
+    taxas = {moeda: taxa for moeda, (taxa, _fonte, _vig) in origens.items()}
+    fonte = None
+    for moeda in ("USD", "CNY"):
+        if moeda in origens:
+            fonte = origens[moeda][1]
+            break
+    if fonte is None and origens:
+        fonte = next(iter(origens.values()))[1]
     return taxas, fonte if isinstance(fonte, str) else None
 
 

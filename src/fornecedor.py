@@ -8,7 +8,7 @@ from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from src.cambio import completar_brl, margem_em_brl, taxas_do_dia
+from src.cambio import completar_brl, margem_em_brl, taxas_com_origem
 from src.landing import buscar_html, codigo_http, host_publico
 from src.provas_r2 import arquivar_fotos
 from src.provas_sociais import extrair_provas, url_http_publica
@@ -442,9 +442,12 @@ def registrar_cogs_manual(
 ) -> dict:
     """Persiste COGS manual em ofertas, calcula cogs_brl/cogs_usd e recalcula viabilidade/margem."""
     oid, valor, moeda, url_limpa = validar_cogs_manual(oferta_id, cogs_valor, cogs_moeda, fornecedor_url)
-    vigencia = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
-    taxas, fonte = taxas_do_dia(cur, vigencia)
+    hoje = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+    origens = taxas_com_origem(cur, hoje)
+    taxas = {chave: dados[0] for chave, dados in origens.items()}
     cogs_brl, cogs_usd = _converter_cogs_manual(valor, moeda, taxas)
+    moeda_referencia = "CNY" if moeda == "CNY" else "USD"
+    _taxa_ref, fonte, vigencia = origens[moeda_referencia]
     atualizar_url = bool(url_limpa is not None or limpar_fornecedor_url)
 
     cur.execute(

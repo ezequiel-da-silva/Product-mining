@@ -48,8 +48,21 @@ class FilaIndisponivel(Exception):
 CDP_HOSTS_PERMITIDOS = {"host.docker.internal"}
 PREFIXO_BIBLIOTECA = "https://www.facebook.com/ads/library"
 LIMITE_CORPO_GRAPHQL = 2_000_000
+MAX_CICLOS_VAZIOS_SCROLL_PADRAO = 4
 _erro_fila: FilaIndisponivel | None = None
 _ouvinte_graphql = False
+_anuncios_despachados_ciclo = 0
+
+
+def _max_ciclos_vazios_scroll() -> int:
+    bruto = os.environ.get("MAX_CICLOS_VAZIOS_SCROLL", "").strip()
+    if not bruto:
+        return MAX_CICLOS_VAZIOS_SCROLL_PADRAO
+    try:
+        valor = int(bruto)
+    except ValueError:
+        return MAX_CICLOS_VAZIOS_SCROLL_PADRAO
+    return max(1, valor)
 
 
 def url_cdp_permitida(host: str, port: str) -> str:
@@ -141,12 +154,14 @@ def interceptar_graphql(response):
 
 
 def despachar_lote(anuncios: list[dict]) -> None:
+    global _anuncios_despachados_ciclo
     enviados = 0
     for item in anuncios:
         if not despachar_anuncio_capturado(item):
             raise FilaIndisponivel("O Redis recusou um anúncio; varredura interrompida.")
         enviados += 1
     if enviados:
+        _anuncios_despachados_ciclo += enviados
         logger.info("%s anúncios extraídos e enviados para a fila Celery.", enviados)
 
 
@@ -157,8 +172,9 @@ def _interromper_se_fila_recusou() -> None:
 
 def rotina_extracao(page):
     """Aplica bypass estrutural e executa rolagem humana controlada[cite: 1]."""
-    global _erro_fila, _ouvinte_graphql
+    global _erro_fila, _ouvinte_graphql, _anuncios_despachados_ciclo
     _erro_fila = None
+    _anuncios_despachados_ciclo = 0
     stealth_sync(page)
     logger.info("Modo Stealth ativado.")
 
@@ -166,13 +182,26 @@ def rotina_extracao(page):
     page.on("response", interceptar_graphql)
     _ouvinte_graphql = True
 
+    limite_vazios = _max_ciclos_vazios_scroll()
+    vazios_consecutivos = 0
     logger.info("Iniciando varredura contínua...")
     for i in range(10):
+        antes = _anuncios_despachados_ciclo
         page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
         _interromper_se_fila_recusou()
         logger.info("Scroll disparado (Ciclo %s)...", i + 1)
         page.wait_for_timeout(3500)
         _interromper_se_fila_recusou()
+        if _anuncios_despachados_ciclo > antes:
+            vazios_consecutivos = 0
+        else:
+            vazios_consecutivos += 1
+            if vazios_consecutivos >= limite_vazios:
+                logger.info(
+                    "Varredura interrompida após %s ciclos consecutivos sem anúncios novos.",
+                    vazios_consecutivos,
+                )
+                break
 
 
 def _varrer_com_pausa_de_fila(page) -> None:

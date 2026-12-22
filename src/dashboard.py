@@ -1245,6 +1245,9 @@ def _escrever_trends(oferta: dict) -> None:
         termos = _como_json(oferta.get("termos_busca"))
         if isinstance(termos, list) and len(termos) > 1:
             st.caption(f"Também: {termos[1]}")
+        indice_12m = oferta.get("trends_indice_12m")
+        if indice_12m is not None:
+            st.caption(f"Índice médio 12 meses: {float(indice_12m):.1f}")
         variacao = oferta.get("trends_variacao_30d")
         if variacao is not None:
             st.caption(f"Variação 30 dias: {float(variacao):.0f}%")
