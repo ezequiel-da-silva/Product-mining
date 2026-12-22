@@ -114,7 +114,7 @@ def serie_de_quadro(quadro: object, termo: str) -> list[tuple[datetime, float]]:
 
 
 def classificar_serie(pontos: list[tuple[datetime, float]]) -> dict:
-    """Selo a partir da série. Em alta vence sazonal quando os dois disparam."""
+    """Selo suavizado em 4 faixas (+ sazonal): elimina explosões de base baixa e picos isolados."""
     ordenados = sorted((_instante(quando) or quando, valor) for quando, valor in pontos)
     ordenados = [(quando, valor) for quando, valor in ordenados if isinstance(quando, datetime)]
     if not ordenados:
@@ -126,25 +126,52 @@ def classificar_serie(pontos: list[tuple[datetime, float]]) -> dict:
         por_mes[quando.strftime("%Y-%m")].append(valor)
     serie = [{"mes": mes, "indice": round(sum(por_mes[mes]) / len(por_mes[mes]), 2)} for mes in sorted(por_mes)][-12:]
     medias = [item["indice"] for item in serie]
+    eh_mensal = len(ordenados) <= 12
     ultimo = ordenados[-1][0]
-    recente = [valor for quando, valor in ordenados if quando >= ultimo - timedelta(days=30)]
-    anterior = [
-        valor for quando, valor in ordenados if ultimo - timedelta(days=60) <= quando < ultimo - timedelta(days=30)
-    ]
+    if eh_mensal:
+        recente = [float(item["indice"]) for item in serie[-2:]]
+    else:
+        recente = [valor for quando, valor in ordenados if quando >= ultimo - timedelta(days=30)]
+    media_30d = (sum(recente) / len(recente)) if recente else None
     variacao = None
-    if recente and anterior:
-        media_recente = sum(recente) / len(recente)
-        media_anterior = sum(anterior) / len(anterior)
-        variacao = (media_recente - media_anterior) / max(media_anterior, 1) * 100
-    selo = "estavel"
-    if medias:
-        meio = median(medias)
-        pico = max(medias)
-        mes_pico = serie[medias.index(pico)]["mes"]
-        if meio > 0 and pico >= 2 * meio and mes_pico != serie[-1]["mes"]:
-            selo = "sazonal"
-    if variacao is not None and variacao >= 25 and ordenados[-1][1] >= indice:
+    if media_30d is not None:
+        variacao = (media_30d - indice) / max(indice, 15.0) * 100
+
+    if eh_mensal:
+        persistente = len(recente) >= 2 and all(valor >= 10.0 for valor in recente)
+    elif len(recente) >= 3:
+        persistente = sum(1 for valor in recente if valor >= 10.0) >= 3
+    else:
+        persistente = bool(recente) and all(valor >= 10.0 for valor in recente)
+
+    acima_media = sum(1 for valor in recente if valor >= indice)
+    persistente_alta = persistente and (
+        (acima_media >= 2) if len(recente) >= 2 else (bool(recente) and ordenados[-1][1] >= indice)
+    )
+
+    if (indice < 5.0 and not persistente) or (
+        indice < 15.0 and (not persistente or media_30d is None or media_30d < 15.0)
+    ):
+        selo = "ruido"
+    elif (
+        variacao is not None
+        and variacao >= 25.0
+        and media_30d is not None
+        and media_30d >= 15.0
+        and indice >= 15.0
+        and persistente_alta
+    ):
         selo = "em_alta"
+    elif variacao is not None and variacao >= 15.0 and media_30d is not None and media_30d >= 15.0 and persistente:
+        selo = "emergente"
+    else:
+        selo = "estavel"
+        if medias:
+            meio = median(medias)
+            pico = max(medias)
+            mes_pico = serie[medias.index(pico)]["mes"]
+            if meio > 0 and pico >= 2 * meio and mes_pico != serie[-1]["mes"]:
+                selo = "sazonal"
     return {
         "indice": round(indice, 2),
         "variacao": None if variacao is None else round(variacao, 2),
@@ -279,3 +306,91 @@ def consultar_trends():
         _gravar(oferta_id, termo, "consultado", classificar_serie(pontos))
         consultadas += 1
     return {"consultadas": consultadas, "interrompido": None}
+
+
+def pontos_de_serie_salva(bruto: object) -> list[tuple[datetime, float]]:
+    """Converte trends_serie JSON mensal salva no banco em pontos para reclassificação sem rede."""
+    if isinstance(bruto, str):
+        try:
+            bruto = json.loads(bruto)
+        except json.JSONDecodeError:
+            return []
+    if not isinstance(bruto, list):
+        return []
+    pontos: list[tuple[datetime, float]] = []
+    for item in bruto:
+        if not isinstance(item, dict):
+            continue
+        mes = item.get("mes")
+        numero = _numero(item.get("indice"))
+        if not isinstance(mes, str) or numero is None:
+            continue
+        try:
+            quando = datetime.strptime(f"{mes.strip()}-15", "%Y-%m-%d")
+        except ValueError:
+            continue
+        pontos.append((quando, numero))
+    return pontos
+
+
+def reprocessar_series_salvas(conn) -> dict:
+    """Recalcula trends_indice_12m, trends_variacao_30d e trends_selo a partir das séries JSON já salvas."""
+    por_selo: dict[str, int] = defaultdict(int)
+    reprocessadas = 0
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, trends_serie
+            FROM ofertas
+            WHERE trends_status = 'consultado'
+              AND trends_serie IS NOT NULL
+            ORDER BY id
+            """
+        )
+        linhas = list(cur.fetchall())
+        for linha in linhas:
+            pontos = pontos_de_serie_salva(linha.get("trends_serie"))
+            if not pontos:
+                continue
+            classificado = classificar_serie(pontos)
+            cur.execute(
+                """
+                UPDATE ofertas
+                SET trends_indice_12m = %(indice)s,
+                    trends_variacao_30d = %(variacao)s,
+                    trends_selo = %(selo)s
+                WHERE id = %(id)s
+                """,
+                {
+                    "id": int(linha["id"]),
+                    "indice": classificado["indice"],
+                    "variacao": classificado["variacao"],
+                    "selo": classificado["selo"],
+                },
+            )
+            reprocessadas += 1
+            por_selo[classificado["selo"]] += 1
+    conn.commit()
+    return {"reprocessadas": reprocessadas, "por_selo": dict(por_selo)}
+
+
+def _main_cli() -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Utilitário de reprocessamento local de séries do Google Trends.")
+    parser.add_argument(
+        "--reprocessar-salvas",
+        action="store_true",
+        help="Reclassifica ofertas já consultadas a partir de trends_serie no Postgres (custo zero de API).",
+    )
+    args = parser.parse_args()
+    if args.reprocessar_salvas:
+        with get_pool().connection() as conn:
+            resumo = reprocessar_series_salvas(conn)
+        print(json.dumps(resumo, ensure_ascii=False))
+    else:
+        parser.print_help()
+
+
+if __name__ == "__main__":
+    _main_cli()

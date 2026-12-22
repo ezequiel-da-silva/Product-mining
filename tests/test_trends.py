@@ -31,8 +31,103 @@ def test_serie_sazonal_quando_o_pico_ja_passou():
     pontos = [(datetime(2025, mes, 15), 80.0 if mes == 3 else 10.0) for mes in range(1, 13)]
     resultado = classificar_serie(pontos)
     assert resultado["selo"] == "sazonal"
-    assert resultado["variacao"] is None
+    assert resultado["variacao"] is not None
+    assert resultado["variacao"] < 0
     assert len(resultado["serie"]) == 12
+
+
+def test_serie_base_baixa_classifica_como_ruido_sem_explodir_variacao():
+    # 11 meses 0.0 + dez = 33.33 (20520/24281) -> ruido
+    pontos_33 = [(datetime(2026, mes, 15), 0.0 if mes < 12 else 33.33) for mes in range(1, 13)]
+    res_33 = classificar_serie(pontos_33)
+    assert res_33["selo"] == "ruido"
+    assert res_33["indice"] < 5.0
+
+    # 11 meses 0.0 + dez = 64.67 (21725) -> ruido (pico único em dez sem continuidade)
+    pontos_64 = [(datetime(2026, mes, 15), 0.0 if mes < 12 else 64.67) for mes in range(1, 13)]
+    res_64 = classificar_serie(pontos_64)
+    assert res_64["selo"] == "ruido"
+
+    # Série esparsa (26378): set/out/nov = 0.0 e dez = 34.67 -> ruido
+    valores_26378 = [0.0, 0.0, 0.0, 0.0, 14.2, 44.75, 0.0, 11.0, 0.0, 0.0, 0.0, 34.67]
+    pontos_26378 = [(datetime(2026, mes, 15), valores_26378[mes - 1]) for mes in range(1, 13)]
+    res_26378 = classificar_serie(pontos_26378)
+    assert res_26378["selo"] == "ruido"
+
+
+def test_series_reais_persistente_estavel_semanal_emergente_e_fevereiro():
+    # Série persistente 21190 (nov = 46.0, dez = 33.67) -> em_alta
+    valores_21190 = [0.0, 36.0, 23.6, 13.0, 38.8, 21.5, 0.0, 38.4, 31.0, 0.0, 46.0, 33.67]
+    pontos_21190 = [(datetime(2026, mes, 15), valores_21190[mes - 1]) for mes in range(1, 13)]
+    res_21190 = classificar_serie(pontos_21190)
+    assert res_21190["selo"] == "em_alta"
+
+    # Série estável 20687 (media_12m ~ 69.11, variação baixa) -> estavel
+    valores_20687 = [76.5, 74.25, 64.6, 60.5, 66.2, 78.25, 59.0, 63.2, 74.25, 71.5, 78.8, 62.33]
+    pontos_20687 = [(datetime(2026, mes, 15), valores_20687[mes - 1]) for mes in range(1, 13)]
+    res_20687 = classificar_serie(pontos_20687)
+    assert res_20687["selo"] == "estavel"
+
+    # Série semanal recém-emergente: 0 por ~10 meses + 3 das últimas 4 semanas >= 15 (media_12m baixa) -> emergente
+    inicio = datetime(2026, 1, 4)
+    pontos_semanais = [(inicio + timedelta(weeks=sem), 0.0) for sem in range(44)] + [
+        (inicio + timedelta(weeks=44), 5.0),
+        (inicio + timedelta(weeks=45), 20.0),
+        (inicio + timedelta(weeks=46), 25.0),
+        (inicio + timedelta(weeks=47), 30.0),
+    ]
+    res_sem = classificar_serie(pontos_semanais)
+    assert res_sem["selo"] == "emergente"
+
+    # Série mensal terminando em fevereiro (31 dias após jan) continua usando os 2 últimos baldes (jan + fev)
+    pontos_fev = [(datetime(2025, mes, 15), 20.0) for mes in range(3, 13)] + [
+        (datetime(2026, 1, 15), 40.0),
+        (datetime(2026, 2, 15), 42.0),
+    ]
+    res_fev = classificar_serie(pontos_fev)
+    # Se janeiro tivesse sido cortado pelo timedelta(days=30), persistente seria False (len(recente) == 1)
+    assert res_fev["selo"] == "em_alta"
+    assert res_fev["variacao"] == round(((40.0 + 42.0) / 2 - res_fev["indice"]) / res_fev["indice"] * 100, 2)
+
+
+def test_serie_emergente_e_persistencia_para_em_alta():
+    # Subida real e persistente com media_12m entre 5 e 15 e media_30d >= 15 -> emergente
+    pontos_emergente = [(datetime(2026, mes, 15), 6.0 if mes < 11 else 18.0) for mes in range(1, 13)]
+    res_emerg = classificar_serie(pontos_emergente)
+    assert res_emerg["selo"] == "emergente"
+
+    # Pico isolado em 1 único ponto dentre 4 semanas recentes não passa persistência de em_alta
+    inicio = datetime(2026, 1, 1)
+    pontos_pico_unico = _dias(inicio, 116, lambda _dia: 10.0) + [
+        (inicio + timedelta(days=116), 9.0),
+        (inicio + timedelta(days=117), 9.0),
+        (inicio + timedelta(days=118), 9.0),
+        (inicio + timedelta(days=119), 50.0),
+    ]
+    res_pico = classificar_serie(pontos_pico_unico)
+    assert res_pico["selo"] != "em_alta"
+
+
+def test_reprocessar_series_salvas_reclassifica_sem_rede():
+    from src.trends import reprocessar_series_salvas
+
+    cursor = MagicMock()
+    cursor.fetchall.return_value = [
+        {
+            "id": 20520,
+            "trends_serie": [{"mes": f"2026-{mes:02d}", "indice": 1.0 if mes < 12 else 8.0} for mes in range(1, 13)],
+        },
+        {
+            "id": 27371,
+            "trends_serie": [{"mes": f"2026-{mes:02d}", "indice": 20.0 if mes < 11 else 45.0} for mes in range(1, 13)],
+        },
+    ]
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cursor
+
+    resumo = reprocessar_series_salvas(conn)
+    assert resumo == {"reprocessadas": 2, "por_selo": {"ruido": 1, "em_alta": 1}}
+    conn.commit.assert_called_once()
 
 
 def test_serie_estavel_quando_nao_ha_pico_nem_subida():

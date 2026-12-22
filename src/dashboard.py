@@ -9,7 +9,7 @@ import secrets
 import time
 from contextlib import contextmanager
 from decimal import ROUND_HALF_UP, Decimal
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import psycopg
 import streamlit as st
@@ -560,6 +560,9 @@ def _mostrar_margem(valor: object, moeda: str | None = None, oferta: dict | None
     visto = rotulo_vezes_visto(oferta)
     if visto:
         st.html(html_badge(visto, "estimativa"))
+    badge_dominios = rotulo_dominios_grupo(oferta)
+    if badge_dominios:
+        st.html(html_badge(badge_dominios[0], badge_dominios[1]))
     if isinstance(oferta, dict) and _cogs_na_moeda_da_venda(oferta):
         st.html(html_badge(rotulo_cogs(oferta), "estimativa"))
     else:
@@ -575,6 +578,7 @@ def _mostrar_margem(valor: object, moeda: str | None = None, oferta: dict | None
         if cogs:
             st.caption(cogs)
         _mostrar_calculadora_br(oferta)
+        _mostrar_botoes_pesquisa_assistida(oferta)
         _mostrar_formulario_cogs_manual(oferta)
 
 
@@ -663,6 +667,54 @@ def _mostrar_calculadora_br(oferta: dict) -> None:
             f"Op. BR {cfg.imposto_operacao_pct * 100:.1f}% | CPA real Meta: R$ {pf.cpa_real_brl}",
             help=TOOLTIP_META_ADS_BR,
         )
+
+
+def _termo_pesquisa_oferta(oferta: dict) -> str | None:
+    termo = oferta.get("trends_termo")
+    if isinstance(termo, str) and termo.strip():
+        return " ".join(termo.split())
+    termos = _como_json(oferta.get("termos_busca"))
+    if isinstance(termos, list):
+        for item in termos:
+            if isinstance(item, str) and item.strip():
+                return " ".join(item.split())
+    nicho = oferta.get("nicho")
+    if isinstance(nicho, str) and nicho.strip():
+        return " ".join(nicho.split())
+    return None
+
+
+def links_pesquisa_assistida(oferta: dict | None) -> list[tuple[str, str]]:
+    """Gera atalhos 1-clique seguros (Google Lens, AliExpress, Mercado Livre BR e Shopee BR)."""
+    if not isinstance(oferta, dict):
+        return []
+    links: list[tuple[str, str]] = []
+    imagem = oferta.get("url_imagem_criativo")
+    if isinstance(imagem, str) and url_http_publica(imagem.strip()):
+        links.append(("Google Lens", f"https://lens.google.com/uploadbyurl?url={quote(imagem.strip(), safe='')}"))
+    termo = _termo_pesquisa_oferta(oferta)
+    if termo:
+        termo_q = quote(termo, safe="")
+        termo_slug = quote("-".join(termo.lower().split()), safe="-")
+        links.append(("AliExpress", f"https://www.aliexpress.com/wholesale?SearchText={termo_q}"))
+        links.append(("Mercado Livre BR", f"https://lista.mercadolivre.com.br/{termo_slug}"))
+        links.append(("Shopee BR", f"https://shopee.com.br/search?keyword={termo_q}"))
+    return links
+
+
+def _mostrar_botoes_pesquisa_assistida(oferta: dict) -> None:
+    if not hasattr(st, "link_button"):
+        return
+    links = links_pesquisa_assistida(oferta)
+    if not links:
+        return
+    colunas = st.columns(len(links)) if hasattr(st, "columns") else None
+    for indice, (rotulo, url) in enumerate(links):
+        if colunas is not None:
+            with colunas[indice]:
+                st.link_button(rotulo, url)
+        else:
+            st.link_button(rotulo, url)
 
 
 def _mostrar_formulario_cogs_manual(oferta: dict) -> None:
@@ -897,10 +949,46 @@ def texto_criativos(total: object) -> str | None:
     return f"{total} criativos"
 
 
+def _dominio_normalizado(url: object) -> str | None:
+    if not isinstance(url, str) or not url.strip():
+        return None
+    host = (urlsplit(url.strip()).hostname or "").lower().rstrip(".")
+    if host.startswith("www."):
+        host = host[4:]
+    return host or None
+
+
+def rotulo_dominios_grupo(oferta: dict | None) -> tuple[str, str] | None:
+    """Destaca ofertas validadas por múltiplos domínios distintos no mesmo grupo de criativo."""
+    if not isinstance(oferta, dict):
+        return None
+    bruto = oferta.get("dominios_unicos")
+    if isinstance(bruto, bool) or bruto is None:
+        return None
+    try:
+        total = int(bruto)
+    except (TypeError, ValueError):
+        return None
+    if total < 2:
+        return None
+    if total >= 3:
+        return (f"{total} domínios (validado)", "alta")
+    return (f"{total} domínios", "estimativa")
+
+
 def aplicar_grupo_na_oferta(oferta: dict, membros: list[dict]) -> None:
     """O cartão usa o preço em BRL de qualquer URL do grupo e lista os outros destinos."""
     proprios = [membro for membro in membros if isinstance(membro, dict)]
     oferta["criativos"] = len(proprios) if proprios else 1
+    dominios = {
+        dom
+        for dom in (
+            [_dominio_normalizado(oferta.get("url_destino"))]
+            + [_dominio_normalizado(membro.get("url_destino")) for membro in proprios]
+        )
+        if dom
+    }
+    oferta["dominios_unicos"] = len(dominios) if dominios else 1
     _copiar_cogs(oferta, proprios)
     oferta["destinos_irmas"] = [
         membro["url_destino"]
@@ -1217,6 +1305,8 @@ def _corpo_dialogo(oferta: dict) -> None:
 
 
 SELOS_TRENDS = {
+    "ruido": "Ruído (base baixa)",
+    "emergente": "Emergente",
     "em_alta": "Em Alta",
     "estavel": "Estável",
     "sazonal": "Sazonal",

@@ -1048,3 +1048,73 @@ def test_escrever_trends_exibe_indice_medio_12m_junto_com_variacao_30d(monkeypat
         }
     )
     assert not any("Índice médio 12 meses" in c for c in captions)
+
+
+def test_resumo_trends_suporta_ruido_e_emergente():
+    from src.dashboard import resumo_trends
+
+    assert resumo_trends({"trends_status": "consultado", "trends_selo": "ruido"}) == "Ruído (base baixa)"
+    assert resumo_trends({"trends_status": "consultado", "trends_selo": "emergente"}) == "Emergente"
+
+
+def test_links_pesquisa_assistida_gera_atalhos_seguros_e_filtra_ip_privado():
+    from src.dashboard import links_pesquisa_assistida
+
+    links = links_pesquisa_assistida(
+        {
+            "url_imagem_criativo": "https://cdn.example/produto.jpg",
+            "trends_termo": "organizador mala compressao",
+        }
+    )
+    rotulos = [rotulo for rotulo, _url in links]
+    assert rotulos == ["Google Lens", "AliExpress", "Mercado Livre BR", "Shopee BR"]
+    assert links[0][1].startswith("https://lens.google.com/uploadbyurl?url=https%3A%2F%2Fcdn.example")
+    assert "organizador%20mala%20compressao" in links[1][1]
+    assert links[2][1] == "https://lista.mercadolivre.com.br/organizador-mala-compressao"
+    assert "organizador%20mala%20compressao" in links[3][1]
+
+    links_privado = links_pesquisa_assistida(
+        {
+            "url_imagem_criativo": "http://127.0.0.1/interna.jpg",
+            "termos_busca": ["luminaria monitor"],
+        }
+    )
+    assert [rotulo for rotulo, _url in links_privado] == ["AliExpress", "Mercado Livre BR", "Shopee BR"]
+
+
+def test_aplicar_grupo_conta_dominios_unicos_e_destaca_tres_ou_mais():
+    from src.dashboard import aplicar_grupo_na_oferta, rotulo_dominios_grupo
+
+    oferta_1 = {"id": 1, "url_destino": "https://www.lojaA.com.br/products/a"}
+    aplicar_grupo_na_oferta(
+        oferta_1,
+        [
+            {"id": 1, "url_destino": "https://www.lojaA.com.br/products/a"},
+            {"id": 2, "url_destino": "https://lojaa.com.br/products/b"},
+        ],
+    )
+    assert oferta_1["dominios_unicos"] == 1
+    assert rotulo_dominios_grupo(oferta_1) is None
+
+    oferta_2 = {"id": 10, "url_destino": "https://lojaA.com.br/p/1"}
+    aplicar_grupo_na_oferta(
+        oferta_2,
+        [
+            {"id": 10, "url_destino": "https://lojaA.com.br/p/1"},
+            {"id": 11, "url_destino": "https://www.lojaB.com.br/p/2"},
+        ],
+    )
+    assert oferta_2["dominios_unicos"] == 2
+    assert rotulo_dominios_grupo(oferta_2) == ("2 domínios", "estimativa")
+
+    oferta_3 = {"id": 20, "url_destino": "https://lojaA.com.br/p/1"}
+    aplicar_grupo_na_oferta(
+        oferta_3,
+        [
+            {"id": 20, "url_destino": "https://lojaA.com.br/p/1"},
+            {"id": 21, "url_destino": "https://lojaB.com.br/p/2"},
+            {"id": 22, "url_destino": "https://lojaC.com.br/p/3"},
+        ],
+    )
+    assert oferta_3["dominios_unicos"] == 3
+    assert rotulo_dominios_grupo(oferta_3) == ("3 domínios (validado)", "alta")
