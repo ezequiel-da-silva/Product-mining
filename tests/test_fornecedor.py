@@ -167,3 +167,193 @@ def test_consultar_imagem_loga_motivos_objetivos_de_ausencia(monkeypatch, caplog
     with caplog.at_level("INFO", logger="src.fornecedor"):
         assert fornecedor.consultar_imagem("https://cdn.example/img.jpg") == (None, [])
     assert any("motivo=sem_preco_nas_paginas" in msg for msg in caplog.messages)
+
+
+class _CursorCogsManual:
+    """Simula cursor de Postgres para validar registrar_cogs_manual em USD, CNY e BRL."""
+
+    def __init__(
+        self, *, taxas: list[dict], venda_brl: Decimal | None = Decimal("199.90"), frete: Decimal = Decimal("18.00")
+    ):
+        self.taxas = taxas
+        self.frete = frete
+        self.oferta = {
+            "id": 55,
+            "nicho": "casa",
+            "preco_oferta_estimado": Decimal("199.90"),
+            "preco_moeda": "BRL",
+            "venda_brl": venda_brl,
+            "cogs_estimado": None,
+            "cogs_moeda": None,
+            "cogs_brl": None,
+            "cogs_usd": None,
+            "fornecedor_url": None,
+            "fornecedor_origem": None,
+            "fornecedor_status": None,
+            "margem_liquida_brl": None,
+            "margem_estimada_pct": None,
+        }
+        self.sqls: list[str] = []
+        self.rowcount = 0
+        self._one: dict | None = None
+        self._many: list[dict] = []
+
+    def execute(self, sql: str, params: dict | None = None) -> None:
+        self.sqls.append(sql)
+        params = params or {}
+        if "FROM paridade_cambio" in sql:
+            if "DISTINCT ON" in sql:
+                moedas = set(params.get("moedas") or [])
+                self._many = [t for t in self.taxas if t["moeda_origem"] in moedas]
+            elif "fonte = 'bacen'" in sql:
+                self._many = [t for t in self.taxas if t.get("fonte") == "bacen" and t.get("hoje", True)]
+            else:
+                self._many = [t for t in self.taxas if t.get("fonte") == "awesomeapi" and t.get("hoje", True)]
+            self.rowcount = len(self._many)
+            return
+        if "SET cogs_estimado =" in sql:
+            self.oferta["cogs_estimado"] = params["cogs"]
+            self.oferta["cogs_moeda"] = params["moeda"]
+            self.oferta["cogs_brl"] = params["cogs_brl"]
+            self.oferta["cogs_usd"] = params["cogs_usd"]
+            self.oferta["fornecedor_origem"] = "manual"
+            self.oferta["fornecedor_status"] = "ok"
+            if params["atualizar_url"]:
+                self.oferta["fornecedor_url"] = params["fornecedor_url"]
+            self._one = {
+                "id": self.oferta["id"],
+                "nicho": self.oferta["nicho"],
+                "preco_oferta_estimado": self.oferta["preco_oferta_estimado"],
+                "preco_moeda": self.oferta["preco_moeda"],
+                "venda_brl": self.oferta["venda_brl"],
+            }
+            self.rowcount = 1
+            return
+        if "FROM faixa_frete_nicho" in sql:
+            self._one = {"frete_brl": self.frete}
+            return
+        if "FROM parametro_viabilidade" in sql:
+            self._many = [
+                {"nome": "ii", "valor": Decimal("0.20")},
+                {"nome": "icms", "valor": Decimal("0.17")},
+                {"nome": "gateway_percentual", "valor": Decimal("0.05")},
+                {"nome": "gateway_fixo_brl", "valor": Decimal("1.00")},
+                {"nome": "chargeback", "valor": Decimal("0.01")},
+            ]
+            return
+        if "SET frete_estimado_brl =" in sql:
+            self.oferta["margem_liquida_brl"] = params["liquida"]
+            self.rowcount = 1
+            return
+        if "SET margem_estimada_pct =" in sql:
+            self.oferta["margem_estimada_pct"] = params["margem"]
+            self.rowcount = 1
+            return
+
+    def fetchone(self):
+        return self._one
+
+    def fetchall(self):
+        return list(self._many)
+
+
+def test_registrar_cogs_manual_usd_cny_brl_sobrescreve_e_sem_is_null_sem_cast(monkeypatch, caplog):
+    import re
+
+    import pytest
+    import src.fornecedor as fornecedor
+
+    monkeypatch.setattr(fornecedor, "host_publico", lambda host: host == "fornecedor.example")
+    taxas = [
+        {"moeda_origem": "USD", "taxa": Decimal("5.00"), "fonte": "bacen"},
+        {"moeda_origem": "CNY", "taxa": Decimal("0.70"), "fonte": "bacen", "hoje": False},
+    ]
+    cur = _CursorCogsManual(taxas=taxas)
+
+    with caplog.at_level("INFO", logger="src.fornecedor"):
+        res_usd = fornecedor.registrar_cogs_manual(
+            cur, 55, Decimal("10.00"), "USD", "https://fornecedor.example/item?token=segredo"
+        )
+    assert res_usd["cogs_usd"] == Decimal("10.00")
+    assert res_usd["cogs_brl"] == Decimal("50.00")
+    assert res_usd["viabilidade_recalculada"] is True
+    assert cur.oferta["margem_liquida_brl"] is not None
+    assert cur.oferta["fornecedor_origem"] == "manual"
+    assert cur.oferta["fornecedor_url"] == "https://fornecedor.example/item?token=segredo"
+    assert any("COGS manual registrado para oferta 55 (moeda=USD)." in m for m in caplog.messages)
+    assert not any("segredo" in m for m in caplog.messages)
+
+    # Sobrescrever com CNY (usa fallback de cotação mais recente) sem apagar URL existente
+    res_cny = fornecedor.registrar_cogs_manual(cur, 55, Decimal("100.00"), "CNY", None)
+    assert res_cny["cogs_brl"] == Decimal("70.00")
+    assert res_cny["cogs_usd"] == Decimal("14.00")
+    assert cur.oferta["fornecedor_url"] == "https://fornecedor.example/item?token=segredo"
+
+    # Sobrescrever com BRL e limpar URL explicitamente
+    res_brl = fornecedor.registrar_cogs_manual(cur, 55, Decimal("40.00"), "BRL", None, limpar_fornecedor_url=True)
+    assert res_brl["cogs_brl"] == Decimal("40.00")
+    assert res_brl["cogs_usd"] == Decimal("8.00")
+    assert cur.oferta["fornecedor_url"] is None
+
+    for sql in cur.sqls:
+        assert re.search(r"%\([^)]+\)s\s+IS\s+(?:NOT\s+)?NULL", sql, re.IGNORECASE) is None
+
+    # Validações negativas
+    with pytest.raises(ValueError):
+        fornecedor.registrar_cogs_manual(cur, 55, Decimal("0"), "USD")
+    with pytest.raises(ValueError):
+        fornecedor.registrar_cogs_manual(cur, 55, Decimal("10"), "EUR")
+    with pytest.raises(ValueError):
+        fornecedor.registrar_cogs_manual(cur, 55, Decimal("10"), "USD", "http://127.0.0.1/privado")
+
+    cur_sem_taxa = _CursorCogsManual(taxas=[])
+    with pytest.raises(fornecedor.TaxaCambioAusenteError):
+        fornecedor.registrar_cogs_manual(cur_sem_taxa, 55, Decimal("10"), "USD")
+    assert cur_sem_taxa.oferta["cogs_brl"] is None
+
+
+def test_enviar_integracao_evento_processa_cogs_manual_sem_webhook_nem_shopify(monkeypatch):
+    import src.operacao as operacao
+
+    chamadas: list[tuple] = []
+    enviados: list[tuple] = []
+
+    cursor = MagicMock()
+    cursor.fetchall.return_value = [
+        {
+            "id": 91,
+            "corpo": {
+                "tipo": "cogs_manual",
+                "oferta_id": 55,
+                "cogs_valor": "12.50",
+                "cogs_moeda": "USD",
+                "fornecedor_url": None,
+                "limpar_fornecedor_url": False,
+            },
+            "tentativas": 0,
+        }
+    ]
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cursor
+    pool = MagicMock()
+    pool.connection.return_value.__enter__.return_value = conn
+
+    monkeypatch.setattr(operacao, "_pool", lambda: pool)
+    monkeypatch.setattr(operacao, "ler_segredo", lambda _nome: "")
+    monkeypatch.setattr(operacao, "_loja_configurada", lambda: False)
+    monkeypatch.setattr(operacao, "_marcar_enviado", lambda eid, corpo=None: enviados.append((eid, corpo)))
+
+    import src.fornecedor as fornecedor
+
+    def fake_registrar(_cur, oid, valor, moeda, url, *, limpar_fornecedor_url=False):
+        chamadas.append((oid, valor, moeda, url, limpar_fornecedor_url))
+        return {"cogs_brl": Decimal("62.50"), "cogs_usd": Decimal("12.50"), "viabilidade_recalculada": True}
+
+    monkeypatch.setattr(fornecedor, "registrar_cogs_manual", fake_registrar)
+
+    res = operacao.enviar_integracao_evento()
+    assert res == {"enviados": 1, "lidos": 1}
+    assert chamadas == [(55, "12.50", "USD", None, False)]
+    assert len(enviados) == 1
+    assert enviados[0][0] == 91
+    assert "corpo->>'tipo' = 'cogs_manual'" in cursor.execute.call_args.args[0]

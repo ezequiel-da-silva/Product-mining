@@ -149,6 +149,25 @@ def taxas_do_dia(cur, vigencia: date) -> tuple[dict[str, Decimal], str | None]:
         if taxa is not None and isinstance(moeda, str):
             taxas[moeda] = taxa
             fonte = linha.get("fonte") if isinstance(linha.get("fonte"), str) else fonte
+    faltantes = [moeda for moeda in ("USD", "CNY") if moeda not in taxas]
+    if faltantes:
+        cur.execute(
+            """
+            SELECT DISTINCT ON (moeda_origem) moeda_origem, taxa, fonte
+            FROM paridade_cambio
+            WHERE moeda_destino = 'BRL'
+              AND moeda_origem = ANY(%(moedas)s)
+            ORDER BY moeda_origem, vigencia DESC, CASE WHEN fonte = 'bacen' THEN 0 ELSE 1 END
+            """,
+            {"moedas": faltantes},
+        )
+        for linha in _linhas(cur):
+            taxa = _taxa(linha.get("taxa"))
+            moeda = linha.get("moeda_origem")
+            if taxa is not None and isinstance(moeda, str) and moeda not in taxas:
+                taxas[moeda] = taxa
+                if fonte is None and isinstance(linha.get("fonte"), str):
+                    fonte = linha.get("fonte")
     return taxas, fonte if isinstance(fonte, str) else None
 
 

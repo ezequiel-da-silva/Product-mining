@@ -2,10 +2,13 @@
 
 import json
 import logging
-from decimal import Decimal
+import os
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
-from src.cambio import completar_brl
+from src.cambio import completar_brl, margem_em_brl, taxas_do_dia
 from src.landing import buscar_html, codigo_http, host_publico
 from src.provas_r2 import arquivar_fotos
 from src.provas_sociais import extrair_provas, url_http_publica
@@ -19,8 +22,22 @@ from src.sourcing import (
     url_busca_imagem,
     urls_de_produto,
 )
+from src.viabilidade import aplicar_viabilidade
 
 logger = logging.getLogger(__name__)
+
+MOEDAS_COGS_MANUAL = ("USD", "CNY", "BRL")
+MAX_COGS_MANUAL = Decimal("1000000")
+
+
+class TaxaCambioAusenteError(ValueError):
+    """Cotação necessária ausente em paridade_cambio."""
+
+
+def sourcing_http_ativo() -> bool:
+    """Feature flag do scraping HTTP de 1688/AliExpress (desativado por padrão)."""
+    return os.environ.get("ATIVAR_SOURCING_HTTP", "false").strip().lower() in {"1", "true", "yes", "on"}
+
 
 SQL_SEM_FORNECEDOR = """
 SELECT id, url_destino, url_imagem_criativo, preco_oferta_estimado, preco_moeda
@@ -326,3 +343,161 @@ def revisar_fornecedor(conn, linha: dict) -> str:
         )
     conn.commit()
     return "reajuste"
+
+
+SQL_ATUALIZAR_COGS_MANUAL = """
+UPDATE ofertas
+SET cogs_estimado = %(cogs)s::numeric,
+    cogs_moeda = %(moeda)s::text,
+    cogs_brl = %(cogs_brl)s::numeric,
+    cogs_usd = %(cogs_usd)s::numeric,
+    paridade_vigencia = COALESCE(%(vigencia)s::date, paridade_vigencia),
+    paridade_fonte = COALESCE(%(fonte)s::text, paridade_fonte),
+    fornecedor_url = CASE
+        WHEN %(atualizar_url)s::boolean THEN %(fornecedor_url)s::text
+        ELSE fornecedor_url
+    END,
+    fornecedor_origem = 'manual',
+    fornecedor_status = 'ok',
+    fornecedor_revisado_em = CURRENT_TIMESTAMP,
+    fornecedor_consultado_em = COALESCE(fornecedor_consultado_em, CURRENT_TIMESTAMP)
+WHERE id = %(id)s
+RETURNING id, nicho, preco_oferta_estimado, preco_moeda, venda_brl
+"""
+
+
+def validar_cogs_manual(
+    oferta_id: object,
+    cogs_valor: object,
+    cogs_moeda: object,
+    fornecedor_url: object = None,
+    *,
+    verificar_dns: bool = True,
+) -> tuple[int, Decimal, str, str | None]:
+    """Valida oferta_id, valor do COGS (>0 e <=1_000_000), moeda (USD/CNY/BRL) e URL opcional."""
+    if isinstance(oferta_id, bool) or not isinstance(oferta_id, int) or oferta_id <= 0:
+        raise ValueError("oferta_id inválido.")
+    if isinstance(cogs_valor, bool) or cogs_valor is None:
+        raise ValueError("Valor do COGS deve ser maior que zero.")
+    try:
+        valor = Decimal(str(cogs_valor).strip())
+    except (InvalidOperation, ValueError) as erro:
+        raise ValueError("Valor do COGS inválido.") from erro
+    if not valor.is_finite() or valor <= 0 or valor > MAX_COGS_MANUAL:
+        raise ValueError("Valor do COGS deve ser maior que zero e menor ou igual a 1.000.000.")
+    valor = valor.quantize(Decimal("0.01"))
+    if valor <= 0:
+        raise ValueError("Valor do COGS deve ser maior que zero.")
+
+    moeda = cogs_moeda.strip().upper() if isinstance(cogs_moeda, str) else ""
+    if moeda not in MOEDAS_COGS_MANUAL:
+        raise ValueError("Moeda do COGS deve ser USD, CNY ou BRL.")
+
+    url_limpa: str | None = None
+    if fornecedor_url is not None and str(fornecedor_url).strip():
+        candidata = str(fornecedor_url).strip()
+        if not url_http_publica(candidata):
+            raise ValueError("URL do fornecedor inválida (aceita apenas http/https público).")
+        if verificar_dns:
+            host = urlsplit(candidata).hostname
+            if not host or not host_publico(host):
+                raise ValueError("Host da URL do fornecedor não é público.")
+        url_limpa = candidata
+
+    return oferta_id, valor, moeda, url_limpa
+
+
+def _converter_cogs_manual(
+    valor: Decimal,
+    moeda: str,
+    taxas: dict[str, Decimal],
+) -> tuple[Decimal, Decimal]:
+    taxa_usd = taxas.get("USD")
+    if taxa_usd is None or taxa_usd <= 0:
+        raise TaxaCambioAusenteError("Cotação USD/BRL ausente em paridade_cambio; execute a coleta de câmbio.")
+    if moeda == "USD":
+        cogs_usd = valor
+        cogs_brl = (valor * taxa_usd).quantize(Decimal("0.01"))
+        return cogs_brl, cogs_usd
+    if moeda == "BRL":
+        cogs_brl = valor
+        cogs_usd = (valor / taxa_usd).quantize(Decimal("0.01"))
+        return cogs_brl, cogs_usd
+    taxa_cny = taxas.get("CNY")
+    if taxa_cny is None or taxa_cny <= 0:
+        raise TaxaCambioAusenteError("Cotação CNY/BRL ausente em paridade_cambio; execute a coleta de câmbio.")
+    cogs_brl = (valor * taxa_cny).quantize(Decimal("0.01"))
+    cogs_usd = (cogs_brl / taxa_usd).quantize(Decimal("0.01"))
+    return cogs_brl, cogs_usd
+
+
+def registrar_cogs_manual(
+    cur,
+    oferta_id: int,
+    cogs_valor: object,
+    cogs_moeda: object,
+    fornecedor_url: object = None,
+    *,
+    limpar_fornecedor_url: bool = False,
+) -> dict:
+    """Persiste COGS manual em ofertas, calcula cogs_brl/cogs_usd e recalcula viabilidade/margem."""
+    oid, valor, moeda, url_limpa = validar_cogs_manual(oferta_id, cogs_valor, cogs_moeda, fornecedor_url)
+    vigencia = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+    taxas, fonte = taxas_do_dia(cur, vigencia)
+    cogs_brl, cogs_usd = _converter_cogs_manual(valor, moeda, taxas)
+    atualizar_url = bool(url_limpa is not None or limpar_fornecedor_url)
+
+    cur.execute(
+        SQL_ATUALIZAR_COGS_MANUAL,
+        {
+            "id": oid,
+            "cogs": valor,
+            "moeda": moeda,
+            "cogs_brl": cogs_brl,
+            "cogs_usd": cogs_usd,
+            "vigencia": vigencia if fonte else None,
+            "fonte": fonte,
+            "atualizar_url": atualizar_url,
+            "fornecedor_url": url_limpa if url_limpa is not None else None,
+        },
+    )
+    linha = cur.fetchone()
+    if not isinstance(linha, dict):
+        raise ValueError(f"Oferta {oid} não encontrada.")
+
+    venda_brl = linha.get("venda_brl")
+    if venda_brl is None and linha.get("preco_oferta_estimado") is not None:
+        if completar_brl(
+            cur,
+            oid,
+            linha.get("preco_oferta_estimado"),
+            linha.get("preco_moeda"),
+            valor,
+            moeda,
+        ):
+            cur.execute("SELECT venda_brl FROM ofertas WHERE id = %(id)s", {"id": oid})
+            atualizada = cur.fetchone()
+            if isinstance(atualizada, dict):
+                venda_brl = atualizada.get("venda_brl")
+
+    viabilidade_ok = False
+    margem_pct = None
+    if venda_brl is not None:
+        viabilidade_ok = aplicar_viabilidade(cur, oid, linha.get("nicho"), venda_brl, cogs_brl)
+        margem_pct = margem_em_brl(venda_brl, cogs_brl)
+        if margem_pct is not None:
+            cur.execute(
+                "UPDATE ofertas SET margem_estimada_pct = %(margem)s::smallint WHERE id = %(id)s",
+                {"id": oid, "margem": margem_pct},
+            )
+
+    logger.info("COGS manual registrado para oferta %s (moeda=%s).", oid, moeda)
+    return {
+        "oferta_id": oid,
+        "cogs_estimado": valor,
+        "cogs_moeda": moeda,
+        "cogs_brl": cogs_brl,
+        "cogs_usd": cogs_usd,
+        "viabilidade_recalculada": viabilidade_ok,
+        "margem_estimada_pct": margem_pct,
+    }

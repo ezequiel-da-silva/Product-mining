@@ -125,23 +125,25 @@ def _loja_configurada() -> bool:
     return shopify_configurada()
 
 
-def _reivindicar_eventos(cur) -> list[dict]:
+def _reivindicar_eventos(cur, *, apenas_internos: bool = False) -> list[dict]:
+    filtro_tipo = "AND corpo->>'tipo' = 'cogs_manual'" if apenas_internos else ""
     cur.execute(
-        """
+        f"""
         UPDATE integracao_evento
         SET estado = 'em_envio',
             atualizado_em = CURRENT_TIMESTAMP
         WHERE id IN (
             SELECT id
             FROM integracao_evento
-            WHERE (estado = 'pendente' AND disponivel_em <= CURRENT_TIMESTAMP)
-               OR (estado = 'em_envio' AND atualizado_em <= CURRENT_TIMESTAMP - INTERVAL '15 minutes')
+            WHERE ((estado = 'pendente' AND disponivel_em <= CURRENT_TIMESTAMP)
+               OR (estado = 'em_envio' AND atualizado_em <= CURRENT_TIMESTAMP - INTERVAL '15 minutes'))
+               {filtro_tipo}
             ORDER BY id
             FOR UPDATE SKIP LOCKED
             LIMIT %(limite)s
         )
         RETURNING id, corpo, tentativas
-        """,
+        """,  # nosec B608
         {"limite": LIMITE_LOTE},
     )
     return _linhas(cur)
@@ -173,21 +175,79 @@ def _oferta_do_evento(cur, corpo: dict) -> dict:
     return enriquecido
 
 
+def _marcar_esgotada(evento_id: int) -> None:
+    with _pool().connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE integracao_evento
+                SET estado = 'esgotada',
+                    atualizado_em = CURRENT_TIMESTAMP
+                WHERE id = %(id)s
+                """,
+                {"id": evento_id},
+            )
+        conn.commit()
+
+
+def _processar_evento_cogs_manual(evento_id: int, corpo: dict) -> bool:
+    from src.fornecedor import TaxaCambioAusenteError, registrar_cogs_manual
+
+    try:
+        with _pool().connection() as conn:
+            with conn.cursor() as cur:
+                resultado = registrar_cogs_manual(
+                    cur,
+                    corpo.get("oferta_id"),
+                    corpo.get("cogs_valor"),
+                    corpo.get("cogs_moeda"),
+                    corpo.get("fornecedor_url"),
+                    limpar_fornecedor_url=bool(corpo.get("limpar_fornecedor_url")),
+                )
+            conn.commit()
+    except TaxaCambioAusenteError:
+        logger.warning("COGS manual evento %s aguardando cotação de câmbio.", evento_id)
+        _falha_transporte(evento_id)
+        return False
+    except ValueError as erro:
+        logger.warning("COGS manual evento %s rejeitado por validação: %s", evento_id, erro)
+        _marcar_esgotada(evento_id)
+        return False
+    except Exception:
+        logger.exception("Falha ao processar COGS manual no evento %s.", evento_id)
+        _falha_transporte(evento_id)
+        return False
+
+    resumo = dict(corpo)
+    resumo["resultado"] = {
+        "cogs_brl": str(resultado["cogs_brl"]),
+        "cogs_usd": str(resultado["cogs_usd"]),
+        "viabilidade_recalculada": resultado["viabilidade_recalculada"],
+    }
+    _marcar_enviado(evento_id, resumo)
+    return True
+
+
 @app.task(name="tasks.lifecycle.enviar_integracao_evento")
 def enviar_integracao_evento() -> dict:
     segredo = ler_segredo("ERP_WEBHOOK_SEGREDO").strip()
     url = ler_segredo("ERP_WEBHOOK_URL").strip()
     loja = _loja_configurada()
-    if (not segredo or not url) and not loja:
-        logger.info("Integração sem ERP_WEBHOOK_SEGREDO ou ERP_WEBHOOK_URL; triagem permanece.")
-        return {"enviados": 0, "motivo": "sem_segredo"}
+    sem_destino_externo = (not segredo or not url) and not loja
     with _pool().connection() as conn:
         with conn.cursor() as cur:
-            lote = _reivindicar_eventos(cur)
+            lote = _reivindicar_eventos(cur, apenas_internos=sem_destino_externo)
         conn.commit()
+    if sem_destino_externo and not lote:
+        logger.info("Integração sem ERP_WEBHOOK_SEGREDO ou ERP_WEBHOOK_URL; triagem permanece.")
+        return {"enviados": 0, "motivo": "sem_segredo"}
     enviados = 0
     for linha in lote:
-        if _postar_evento(url, segredo, linha, loja):
+        corpo = linha.get("corpo") if isinstance(linha.get("corpo"), dict) else {}
+        if corpo.get("tipo") == "cogs_manual":
+            if _processar_evento_cogs_manual(int(linha["id"]), corpo):
+                enviados += 1
+        elif _postar_evento(url, segredo, linha, loja):
             enviados += 1
     return {"enviados": enviados, "lidos": len(lote)}
 

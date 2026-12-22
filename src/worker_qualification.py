@@ -31,7 +31,7 @@ from core.pontuacao import (  # noqa: E402
 from core.secrets import ler_segredo  # noqa: E402
 from src.agrupamento import ids_para_agrupar, vincular_grupo  # noqa: E402
 from src.comercial import aplicar_preco_lido, listar_precos_ausentes, qualificar_pagina  # noqa: E402
-from src.fornecedor import aplicar_fornecedor, listar_sem_fornecedor  # noqa: E402
+from src.fornecedor import aplicar_fornecedor, listar_sem_fornecedor, sourcing_http_ativo  # noqa: E402
 from src.midia_r2 import referencia_armazenada  # noqa: E402
 from src.phash_visual import LIMIAR_HAMMING, CapturaQuadro  # noqa: E402
 from src.visao import ColetorVisao, narracao_parecida  # noqa: E402
@@ -1021,18 +1021,19 @@ def revisar_concluidas():
                     lidos += 1
         except Exception:
             logger.exception("Falha ao ler o preço da oferta %s.", linha.get("id"))
-    with get_pool().connection() as conn:
-        with conn.cursor() as cur:
-            sem_fornecedor = listar_sem_fornecedor(cur, lote)
-        conn.commit()
     consultados = 0
-    for linha in sem_fornecedor:
-        try:
-            with get_pool().connection() as conn:
-                if aplicar_fornecedor(conn, linha):
-                    consultados += 1
-        except Exception:
-            logger.exception("Falha ao consultar o fornecedor da oferta %s.", linha.get("id"))
+    if sourcing_http_ativo():
+        with get_pool().connection() as conn:
+            with conn.cursor() as cur:
+                sem_fornecedor = listar_sem_fornecedor(cur, lote)
+            conn.commit()
+        for linha in sem_fornecedor:
+            try:
+                with get_pool().connection() as conn:
+                    if aplicar_fornecedor(conn, linha):
+                        consultados += 1
+            except Exception:
+                logger.exception("Falha ao consultar o fornecedor da oferta %s.", linha.get("id"))
     return {"agrupadas": len(pendentes), "precos_consultados": lidos, "fornecedores_consultados": consultados}
 
 
@@ -1086,6 +1087,8 @@ def drenar_pendentes():
 @app.task(name="tasks.qualification.revisar_fornecedores")
 def revisar_fornecedores() -> dict:
     """Relê o COGS de canônicas com mais de 7 dias. 404 vira indisponivel; alta acima de 15% vira reajuste."""
+    if not sourcing_http_ativo():
+        return {"lidos": 0, "fila": 0, "status": "desativado"}
     from src.fornecedor import listar_revisao_fornecedor, revisar_fornecedor
 
     with get_pool().connection() as conn:

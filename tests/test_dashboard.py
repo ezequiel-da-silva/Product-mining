@@ -908,3 +908,91 @@ def test_rotulo_vezes_visto_tolera_ausente_e_formata_maior_que_um():
     assert rotulo_vezes_visto({"vezes_visto": None}) is None
     assert rotulo_vezes_visto({"vezes_visto": 1}) is None
     assert rotulo_vezes_visto({"vezes_visto": 4}) == "Visto 4x"
+
+
+def test_solicitar_cogs_manual_enfileira_evento_e_valida_entradas():
+    import src.dashboard as dashboard
+
+    cursor = MagicMock()
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cursor
+
+    dashboard.solicitar_cogs_manual(conn, 88, 15.5, "usd", "https://fornecedor.example/p")
+    conn.commit.assert_called_once()
+    conn.rollback.assert_not_called()
+    sql, params = cursor.execute.call_args.args
+    assert "INSERT INTO integracao_evento" in sql
+    assert params["oferta_id"] == 88
+    assert params["cogs_valor"] == "15.50"
+    assert params["cogs_moeda"] == "USD"
+    assert params["fornecedor_url"] == "https://fornecedor.example/p"
+
+    with pytest.raises(ValueError):
+        dashboard.solicitar_cogs_manual(conn, 88, 0, "USD", None)
+    with pytest.raises(ValueError):
+        dashboard.solicitar_cogs_manual(conn, 88, 10, "EUR", None)
+    with pytest.raises(ValueError):
+        dashboard.solicitar_cogs_manual(conn, 88, 10, "USD", "ftp://invalido.example")
+
+
+def test_formulario_cogs_manual_renderiza_e_submete_no_card(monkeypatch):
+    import src.dashboard as dashboard
+
+    enfileirados: list[tuple] = []
+    mensagens: list[tuple[str, str]] = []
+    reruns: list[bool] = []
+
+    class _Ctx:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class _StFalso:
+        def expander(self, _label, **_kwargs):
+            return _Ctx()
+
+        def form(self, **_kwargs):
+            return _Ctx()
+
+        def number_input(self, _label, **kwargs):
+            return kwargs["value"]
+
+        def selectbox(self, _label, options, index=0, **_kwargs):
+            return options[index]
+
+        def text_input(self, _label, value="", **_kwargs):
+            return value
+
+        def form_submit_button(self, _label):
+            return True
+
+        def success(self, texto):
+            mensagens.append(("success", texto))
+
+        def warning(self, texto):
+            mensagens.append(("warning", texto))
+
+        def rerun(self):
+            reruns.append(True)
+
+    conn = MagicMock()
+    conn.__enter__.return_value = conn
+    conn.__exit__.return_value = False
+    monkeypatch.setattr(dashboard, "st", _StFalso())
+    monkeypatch.setattr(dashboard, "abrir_conexao", lambda: conn)
+    monkeypatch.setattr(
+        dashboard,
+        "solicitar_cogs_manual",
+        lambda _conn, oid, val, moeda, url, limpar_fornecedor_url=False: enfileirados.append(
+            (oid, val, moeda, url, limpar_fornecedor_url)
+        ),
+    )
+
+    dashboard._mostrar_formulario_cogs_manual(
+        {"id": 31, "cogs_estimado": 12.5, "cogs_moeda": "USD", "fornecedor_url": "https://cdn.example/f"}
+    )
+    assert enfileirados == [(31, 12.5, "USD", "https://cdn.example/f", False)]
+    assert mensagens and mensagens[0][0] == "success"
+    assert reruns == [True]

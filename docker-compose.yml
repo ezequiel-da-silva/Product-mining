@@ -175,6 +175,7 @@ services:
       - CLOUDFLARE_R2_SECRET_KEY_PROXIMO=${CLOUDFLARE_R2_SECRET_KEY_PROXIMO:-}
       - EGRESS_PROXIES=${EGRESS_PROXIES:-}
       - MODELO_TRIAGEM_PATH=${MODELO_TRIAGEM_PATH:-}
+      - ATIVAR_SOURCING_HTTP=${ATIVAR_SOURCING_HTTP:-false}
     depends_on:
       postgres:
         condition: service_healthy

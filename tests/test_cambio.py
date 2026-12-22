@@ -148,3 +148,28 @@ def test_preencher_brl_pendente_usa_filtro_desacoplado(monkeypatch):
     assert "(venda_brl IS NULL AND preco_oferta_estimado IS NOT NULL)" in sql
     assert "(cogs_brl IS NULL AND cogs_estimado IS NOT NULL)" in sql
     assert chamadas == [(9, Decimal("129.90"), "BRL", None, None)]
+
+
+def test_taxas_do_dia_faz_fallback_para_cotacao_mais_recente_quando_moeda_falta_hoje():
+    from src.cambio import taxas_do_dia
+
+    class _CurFallback:
+        def __init__(self):
+            self._rows = []
+
+        def execute(self, sql: str, params: dict | None = None):
+            params = params or {}
+            if "DISTINCT ON" in sql:
+                assert params["moedas"] == ["CNY"]
+                self._rows = [{"moeda_origem": "CNY", "taxa": Decimal("0.72"), "fonte": "awesomeapi"}]
+            elif "fonte = 'bacen'" in sql:
+                self._rows = [{"moeda_origem": "USD", "taxa": Decimal("5.40"), "fonte": "bacen"}]
+            else:
+                self._rows = []
+
+        def fetchall(self):
+            return list(self._rows)
+
+    taxas, fonte = taxas_do_dia(_CurFallback(), date(2026, 12, 22))
+    assert taxas == {"USD": Decimal("5.40"), "CNY": Decimal("0.72")}
+    assert fonte == "bacen"

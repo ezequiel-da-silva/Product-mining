@@ -33,6 +33,7 @@ def test_revisao_nao_le_pagina_sem_candidata(monkeypatch):
     pool = MagicMock()
     pool.connection.return_value.__enter__.return_value = conexao
     monkeypatch.setattr(worker, "get_pool", lambda: pool)
+    monkeypatch.setenv("ATIVAR_SOURCING_HTTP", "true")
     buscar = MagicMock()
     monkeypatch.setattr(worker, "aplicar_preco_lido", buscar)
 
@@ -1001,3 +1002,30 @@ def test_on_conflict_url_destino_incrementa_vezes_visto():
     fonte = inspect.getsource(wq._persistir_oferta)
     assert "ON CONFLICT (url_destino) DO UPDATE" in fonte
     assert "vezes_visto = COALESCE(ofertas.vezes_visto, 1) + 1" in fonte
+
+
+def test_ativar_sourcing_http_false_bloqueia_chamadas_em_revisar_concluidas_e_fornecedores(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from src import worker_qualification as wq
+
+    monkeypatch.delenv("ATIVAR_SOURCING_HTTP", raising=False)
+    chamou_fornecedor = []
+    monkeypatch.setattr(wq, "ids_para_agrupar", lambda _cur, _lim: [])
+    monkeypatch.setattr(wq, "listar_precos_ausentes", lambda _cur, _lim: [])
+    monkeypatch.setattr(wq, "listar_sem_fornecedor", lambda _cur, _lim: chamou_fornecedor.append("listar") or [])
+    monkeypatch.setattr(wq, "aplicar_fornecedor", lambda _conn, _linha: chamou_fornecedor.append("aplicar") or True)
+
+    cursor = MagicMock()
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cursor
+    pool = MagicMock()
+    pool.connection.return_value.__enter__.return_value = conn
+    monkeypatch.setattr(wq, "get_pool", lambda: pool)
+
+    res = wq.revisar_concluidas()
+    assert res["fornecedores_consultados"] == 0
+    assert chamou_fornecedor == []
+
+    res_rev = wq.revisar_fornecedores()
+    assert res_rev == {"lidos": 0, "fila": 0, "status": "desativado"}

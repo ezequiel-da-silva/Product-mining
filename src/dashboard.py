@@ -575,6 +575,7 @@ def _mostrar_margem(valor: object, moeda: str | None = None, oferta: dict | None
         if cogs:
             st.caption(cogs)
         _mostrar_calculadora_br(oferta)
+        _mostrar_formulario_cogs_manual(oferta)
 
 
 def _parametros_fiscais_sessao():
@@ -662,6 +663,73 @@ def _mostrar_calculadora_br(oferta: dict) -> None:
             f"Op. BR {cfg.imposto_operacao_pct * 100:.1f}% | CPA real Meta: R$ {pf.cpa_real_brl}",
             help=TOOLTIP_META_ADS_BR,
         )
+
+
+def _mostrar_formulario_cogs_manual(oferta: dict) -> None:
+    """Formulário compacto por oferta para informar/editar COGS manual via integracao_evento."""
+    oferta_id = oferta.get("id")
+    if isinstance(oferta_id, bool) or not isinstance(oferta_id, int) or oferta_id <= 0:
+        return
+    if not (hasattr(st, "expander") and hasattr(st, "form") and hasattr(st, "form_submit_button")):
+        return
+
+    moedas = ("USD", "CNY", "BRL")
+    moeda_atual = str(oferta.get("cogs_moeda") or "USD").strip().upper()
+    indice_moeda = moedas.index(moeda_atual) if moeda_atual in moedas else 0
+    valor_inicial = 10.0
+    cogs_atual = oferta.get("cogs_estimado")
+    if cogs_atual is not None and not isinstance(cogs_atual, bool):
+        try:
+            candidato = float(cogs_atual)
+            if 0.01 <= candidato <= 1000000.0:
+                valor_inicial = candidato
+        except (TypeError, ValueError):
+            pass
+    url_inicial = str(oferta.get("fornecedor_url") or "").strip()
+
+    with st.expander("Informar COGS manual", expanded=False):
+        with st.form(key=f"form-cogs-manual-{oferta_id}"):
+            valor_cogs = st.number_input(
+                "Valor do COGS",
+                min_value=0.01,
+                max_value=1000000.0,
+                value=valor_inicial,
+                step=0.50,
+                format="%.2f",
+                key=f"cogs-valor-{oferta_id}",
+            )
+            moeda_cogs = st.selectbox(
+                "Moeda",
+                options=moedas,
+                index=indice_moeda,
+                key=f"cogs-moeda-{oferta_id}",
+            )
+            url_fornecedor = st.text_input(
+                "URL do fornecedor (opcional)",
+                value=url_inicial,
+                key=f"cogs-url-{oferta_id}",
+            )
+            enviado = st.form_submit_button("Salvar COGS")
+            if enviado:
+                limpar_url = bool(url_inicial) and not str(url_fornecedor or "").strip()
+                try:
+                    with abrir_conexao() as conn:
+                        solicitar_cogs_manual(
+                            conn,
+                            oferta_id,
+                            valor_cogs,
+                            moeda_cogs,
+                            url_fornecedor or None,
+                            limpar_fornecedor_url=limpar_url,
+                        )
+                except ValueError as erro:
+                    st.warning(str(erro))
+                except Exception:
+                    st.warning("Não foi possível gravar o COGS manual (verifique permissão ou conexão).")
+                else:
+                    st.success("COGS salvo na fila para cálculo de margem e viabilidade.")
+                    if hasattr(st, "rerun"):
+                        st.rerun()
 
 
 def texto_literal(valor: object) -> str:
@@ -1627,6 +1695,59 @@ VALUES (
     0
 )
 """
+
+SQL_SOLICITAR_COGS_MANUAL = """
+INSERT INTO integracao_evento (estado, corpo, tentativas)
+VALUES (
+    'pendente',
+    jsonb_build_object(
+        'oferta_id', %(oferta_id)s::bigint,
+        'tipo', 'cogs_manual',
+        'cogs_valor', %(cogs_valor)s::text,
+        'cogs_moeda', %(cogs_moeda)s::text,
+        'fornecedor_url', %(fornecedor_url)s::text,
+        'limpar_fornecedor_url', %(limpar_fornecedor_url)s::boolean
+    ),
+    0
+)
+"""
+
+
+def solicitar_cogs_manual(
+    conn,
+    oferta_id: int,
+    cogs_valor: object,
+    cogs_moeda: object,
+    fornecedor_url: object = None,
+    *,
+    limpar_fornecedor_url: bool = False,
+) -> None:
+    """Enfileira COGS manual na tabela integracao_evento respeitando streamlit_readonly."""
+    from src.fornecedor import validar_cogs_manual
+
+    oid, valor, moeda, url_limpa = validar_cogs_manual(
+        oferta_id,
+        cogs_valor,
+        cogs_moeda,
+        fornecedor_url,
+        verificar_dns=False,
+    )
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                SQL_SOLICITAR_COGS_MANUAL,
+                {
+                    "oferta_id": oid,
+                    "cogs_valor": str(valor),
+                    "cogs_moeda": moeda,
+                    "fornecedor_url": url_limpa,
+                    "limpar_fornecedor_url": bool(limpar_fornecedor_url),
+                },
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
 
 
 def solicitar_exportacao_shopify(conn, oferta_id: int) -> None:
